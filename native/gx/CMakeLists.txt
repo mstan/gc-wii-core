@@ -10,6 +10,7 @@ if(MINGW AND TARGET aurora_core)
     endif()
   endforeach()
   target_link_libraries(aurora_core PRIVATE oleaut32)
+  target_sources(aurora_core PRIVATE "${CMAKE_CURRENT_LIST_DIR}/dawn_mingw.cpp")
 endif()
 if(MINGW AND TARGET absl_time_zone)
   # MinGW's WinRT headers do not transitively declare the HSTRING functions
