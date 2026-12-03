@@ -2,10 +2,11 @@
 """Source and payload rules shared by the GameCube and Wii packagers."""
 import codecs,hashlib,re,stat,subprocess,tarfile,zipfile
 from pathlib import Path,PurePosixPath
+PAYLOAD_POLICY_VERSION=2
 
 # Release member classes, not a list of known game-image suffixes. In
 # particular, arbitrary .bin/.app files and unknown formats are never payloads.
-TEXT={'.json','.ini','.txt','.md','.py','._pth','.csv','.tsv','.xml','.plist',
+TEXT={'.json','.ini','.txt','.md','.py','._pth','.csv','.tsv','.xml','.plist','.cmd','.bat','.sh',
       '.rml','.rcss','.css','.html','.svg'}
 SOURCE=TEXT|{'.c','.cc','.cpp','.cxx','.h','.hh','.hpp','.hxx','.inc','.cmake',
              '.in','.m','.mm','.s','.asm','.rc','.def','.sh','.bat','.ps1',
@@ -43,8 +44,10 @@ def member_kind(name,head,scope):
         if base.endswith('.tar.gz'):return 'tar'
         if suffix=='.zip':return 'source'
     notice=not suffix and re.search(r'(^|[-_])(licen[cs]e|copying|notice|authors|readme|third[-_]party)([-_]|$)',base)
-    if suffix in (SOURCE if scope=='source' else TEXT) or notice or base in {'makefile','cmakelists.txt','copying.lesser'}:
+    source_scope=scope=='source' or path.parts[0].lower()=='source'
+    if suffix in (SOURCE if source_scope else TEXT) or notice or base in {'makefile','cmakelists.txt','copying.lesser','version'}:
         return 'text'
+    if path.parts[0]=='bin' and not suffix and head.startswith(b'#!'):return 'text'
     # Shared UI keeps the original image encoding when naming boxart.tga.
     if suffix in IMAGES or suffix=='.tga':
         if any(head.startswith(signatures) for signatures in IMAGES.values()):return 'binary'
