@@ -74,8 +74,10 @@ def request(port, command, **params):
         return client.command(command, **params)
 
 
-def verified_binary(receipt, key):
-    path = Path(receipt[key]).resolve()
+def verified_binary(receipt, key, base=None):
+    path = Path(receipt[key])
+    if not path.is_absolute() and base is not None:path=Path(base)/path
+    path=path.resolve()
     if digest(path) != receipt['sha256']:
         raise ValueError('Built binary differs from receipt: ' + str(path))
     return path
@@ -83,9 +85,9 @@ def verified_binary(receipt, key):
 
 def artifact_closure(host_path, module_path=None):
     """Validate executable/module and every declared sibling runtime library."""
-    host_path = Path(host_path)
+    host_path = Path(host_path).resolve()
     host = json.loads(host_path.read_text(encoding='utf-8'))
-    executable = verified_binary(host, 'executable')
+    executable = verified_binary(host, 'executable',host_path.parent)
     result = {'host_receipt': identity(host_path),
               'executable': identity(executable), 'runtime_libraries': {}}
     for name, expected in host['runtime_libraries'].items():
@@ -95,10 +97,10 @@ def artifact_closure(host_path, module_path=None):
             raise ValueError('Runtime library changed: ' + name)
         result['runtime_libraries'][name] = expected
     if module_path is not None:
-        module_path = Path(module_path)
+        module_path = Path(module_path).resolve()
         module = json.loads(module_path.read_text(encoding='utf-8'))
         result.update(module_receipt=identity(module_path),
-                      module=identity(verified_binary(module, 'module')))
+                      module=identity(verified_binary(module, 'module',module_path.parent)))
     return result
 
 
