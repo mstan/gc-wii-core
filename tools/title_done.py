@@ -55,12 +55,20 @@ def branches(root):
     heads={line.split('refs/heads/',1)[1] for line in git(root,'ls-remote','--heads','origin').splitlines()}
     return sorted(heads-allowed)
 
+def title_engine(title):
+    # Historical, unread product metadata is not an engine contract. The
+    # actual engine gitlink determines which manifest and entry point apply.
+    pins={name:link(title,'HEAD',name) for name in ('gcnllr','wiillr')}
+    selected=[name for name,pin in pins.items() if pin]
+    if len(selected)!=1:raise ValueError('Expected exactly one canonical engine gitlink: '+str(title))
+    return selected[0],pins[selected[0]]
+
 def check(title,args):
-    repository=slug(title);wii=bool(show(title,'HEAD','product.json'))
+    repository=slug(title);engine_name,pin=title_engine(title);wii=engine_name=='wiillr'
     engine=args.wii if wii else args.gcn;engine_name='wiillr' if wii else 'gcnllr'
     data=json.loads(show(title,'HEAD','product.json' if wii else 'title.json'))
     files=git(title,'ls-tree','-r','--name-only','HEAD').splitlines()
-    pin=link(title,'HEAD',engine_name);result={};notes=[]
+    result={};notes=[]
     result['source-default']=ancestor(title,git(title,'rev-parse','HEAD'))
     result['pin']=bool(pin) and ancestor(engine,pin)
     if not result['pin']:notes.append('engine pin '+str(pin))
@@ -91,7 +99,13 @@ def check(title,args):
     result['common-core']=bool(own_core) and own_core==other_core
     own_ppc=link(engine,pin,paths['powerpc-recomp-core']) if pin else None
     other_ppc=link(other,'HEAD','third_party/lle/recompiler' if wii else 'external/powerpc-recomp-core')
-    result['common-core']=result['common-core'] and bool(own_ppc) and own_ppc==other_ppc
+    # GameCube's function generator uses ABI 5; Wii's page generator retains
+    # its existing FP guard on an earlier revision. Both must be commits of
+    # the canonical shared PowerPC default history, not the same generator ABI.
+    result['common-core']=result['common-core'] and bool(own_ppc) and bool(other_ppc) and \
+        ancestor(args.powerpc,own_ppc) and ancestor(args.powerpc,other_ppc)
+    if own_ppc and other_ppc and own_ppc!=other_ppc:
+        notes.append('PowerPC generators differ on shared default history (function/page interfaces)')
     runtime_dsp=link(args.core,own_core,'dsp_lle') if own_core else None
     result['dsp']=bool(runtime_dsp) and ancestor(args.dsp,runtime_dsp)
     result['providers']=True
