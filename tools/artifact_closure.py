@@ -7,7 +7,7 @@ See ../LICENSE for the license text.
 from __future__ import annotations
 import hashlib
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import struct
