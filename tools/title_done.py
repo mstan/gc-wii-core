@@ -44,7 +44,7 @@ def show(root,commit,path):
     return result.stdout if result.returncode==0 else ''
 
 def github(repository,endpoint):
-    result=subprocess.run(['gh','api','repos/'+repository+'/'+endpoint],capture_output=True,text=True)
+    result=subprocess.run(['gh','api',('repos/'+repository+'/'+endpoint).rstrip('/')],capture_output=True,text=True)
     if result.returncode:raise ValueError('GitHub metadata unavailable: '+repository)
     return json.loads(result.stdout)
 
@@ -66,7 +66,8 @@ def check(title,args):
     if not result['pin']:notes.append('engine pin '+str(pin))
     result['shared']=bool(pin) and bool(show(engine,pin,'tools/title.py'))
     module=show(title,'HEAD','.gitmodules')
-    result['https']=not re.search(r'^\s*url\s*=\s*(?!https://)',module,re.M)
+    urls=re.findall(r'^\s*url\s*=\s*(\S+)',module,re.M)
+    result['https']=all(url.startswith('https://') for url in urls)
     private=[f for f in files if f.startswith('launcher/') or re.fullmatch(r'tools/(build[^/]*|package[^/]*|.*release[^/]*)\.(py|ps1|sh)',f)]
     result['data-only']=not private
     if private:notes.append('private pipeline: '+', '.join(private))
