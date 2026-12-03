@@ -167,6 +167,9 @@ endif()
 set_target_properties(gcnllr-native-gx PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/gcnllr-services"
   LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/gcnllr-services")
+if(WIN32)
+  set_target_properties(gcnllr-native-gx PROPERTIES PREFIX "")
+endif()
 target_compile_features(gcnllr-native-gx PRIVATE cxx_std_20)
 target_compile_definitions(gcnllr-native-gx PRIVATE GCNLLR_NATIVE_TYPED_OUTPUT=$<BOOL:${GCNLLR_NATIVE_TYPED_OUTPUT}>)
 if(BUILD_TESTING)
