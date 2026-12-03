@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include <gcnllr/native_resolution.h>
+#include <gc_wii/exclusive_file.h>
 static uint32_t internal_scale=1;
 #include "gcnllr/native_gx.h"
 #include "gamecube_input.hpp"
@@ -1144,7 +1145,7 @@ int start(const GcnllrNativeGxConfig* input) {
         std::fprintf(stderr,"[native-gx-pipeline] provider=aurora-retail packet_frontend=0 gxcore_state_owner=0\n");
 #endif
         if (const auto* path=std::getenv("GCNLLR_FRAME_TIMES")) {
-            frame_times=std::fopen(path,"wx");
+            frame_times=gc_wii_fopen_new(path,0);
             if (!frame_times) throw std::runtime_error("Could not create new frame-time evidence");
             // Keep diagnostic disk writes out of a normal qualification run.
             // The bounded buffer holds over ten minutes and flushes on close.
