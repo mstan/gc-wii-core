@@ -6,6 +6,7 @@ does not build, launch, fetch, delete or change a checkout. Model: nesrecomp's
 tools/title_done.py. Release rows inspect draft metadata, not archive contents.
 """
 import argparse,json,re,subprocess,sys
+from functools import cache
 from pathlib import Path
 
 def git(root,*args):
@@ -19,8 +20,16 @@ def slug(root):
     if not match or match[1].split('/')[0] not in ('mstan','RetroPortingToolKit'):raise ValueError('Not an owned repository')
     return match[1]
 
+@cache
 def default(root):
-    return git(root,'symbolic-ref','--short','refs/remotes/origin/HEAD')
+    value=git(root,'ls-remote','--symref','origin','HEAD')
+    match=re.search(r'^ref: refs/heads/(\S+)\s+HEAD$',value,re.M)
+    head=re.search(r'^([0-9a-f]{40})\s+HEAD$',value,re.M)
+    if not match or not head:raise ValueError('Cannot resolve remote default branch')
+    for ref in ('origin/'+match[1],match[1]):
+        result=subprocess.run(['git','-C',str(root),'rev-parse','--verify',ref],capture_output=True,text=True)
+        if result.returncode==0 and result.stdout.strip()==head[1]:return ref
+    raise ValueError('Fetch the current remote default before checking '+str(root))
 
 def ancestor(root,commit):
     return subprocess.run(['git','-C',str(root),'merge-base','--is-ancestor',commit,default(root)],capture_output=True).returncode==0
@@ -42,7 +51,7 @@ def github(repository,endpoint):
 def branches(root):
     repository=slug(root)
     pulls=github(repository,'pulls?state=open&per_page=100')
-    allowed={default(root).split('/',1)[1],*[p['head']['ref'] for p in pulls]}
+    allowed={default(root).removeprefix('origin/'),*[p['head']['ref'] for p in pulls]}
     heads={line.split('refs/heads/',1)[1] for line in git(root,'ls-remote','--heads','origin').splitlines()}
     return sorted(heads-allowed)
 
@@ -79,8 +88,18 @@ def check(title,args):
     other_core=link(other,'HEAD','third_party/lle/runtime' if wii else 'external/gc-wii-core')
     own_core=link(engine,pin,paths['gc-wii-core']) if pin else None
     result['common-core']=bool(own_core) and own_core==other_core
+    own_ppc=link(engine,pin,paths['powerpc-recomp-core']) if pin else None
+    other_ppc=link(other,'HEAD','third_party/lle/recompiler' if wii else 'external/powerpc-recomp-core')
+    result['common-core']=result['common-core'] and bool(own_ppc) and own_ppc==other_ppc
     runtime_dsp=link(args.core,own_core,'dsp_lle') if own_core else None
     result['dsp']=bool(runtime_dsp) and ancestor(args.dsp,runtime_dsp)
+    result['providers']=True
+    for provider in data.get('source_providers',[]):
+        repository_name=provider['repository'].removeprefix('https://github.com/').removesuffix('.git')
+        source=args.provider_roots.get(repository_name)
+        commit=provider.get('revision') or link(title,'HEAD',provider['path'])
+        if not source or not commit or not ancestor(source,commit):
+            result['providers']=False;notes.append('source provider '+repository_name+' pin '+str(commit))
     if pin:
         source=show(engine,pin,'src/discover.c' if wii else 'src/recompcore/machine.c')
         result['fallback-source']=('WIILLR_PPC_QA_STRICT' in source and 'gcn_interpreter_step' in source) if wii else ('gcn_native_fallback_step' in source and 'cpu_interpreter_instructions' in source)
@@ -103,9 +122,10 @@ def main(argv=None):
     parser.add_argument('--json',type=Path)
     parser.add_argument('titles',type=Path,nargs='+');args=parser.parse_args(argv)
     rows=[]
+    args.provider_roots={slug(title):title for title in args.titles}
     for title in args.titles:
         repository,result,notes=check(title,args);rows.append({'repository':repository,'checks':result,'notes':notes})
-    columns=['source-default','pin','shared','https','data-only','generated','art','cores','common-core','dsp','fallback-source','branches','draft']
+    columns=['source-default','pin','shared','https','data-only','generated','art','cores','common-core','dsp','providers','fallback-source','branches','draft']
     print('| Title | '+' | '.join(columns)+' | Notes |\n|---|'+'---|'*(len(columns)+1))
     for row in rows:print('| '+row['repository']+' | '+' | '.join('ok' if row['checks'][key] else 'OPEN' for key in columns)+' | '+'; '.join(row['notes'])+' |')
     print('\nStatic census only. Gameplay, forced-miss continuation, archive contents and owner Passes require their recorded evidence.')
