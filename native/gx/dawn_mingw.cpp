@@ -33,7 +33,7 @@ wgpu::Instance gc_wii::dawn_mingw::create_instance(
     if (native.platform)
         throw std::runtime_error("The MinGW Dawn adapter cannot use a custom C++ platform.");
     NativeDescriptor wire{
-        {reinterpret_cast<const WGPUChainedStruct*>(native.nextInChain),
+        {const_cast<WGPUChainedStruct*>(reinterpret_cast<const WGPUChainedStruct*>(native.nextInChain)),
          static_cast<WGPUSType>(native.sType)},
         native.additionalRuntimeSearchPathsCount,
         native.additionalRuntimeSearchPaths,
