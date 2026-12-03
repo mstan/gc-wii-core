@@ -56,7 +56,8 @@ def count_native_instructions(source: str) -> str:
     pattern=re.compile(r'(^[ \t]*// [0-9A-Fa-f]{8}:[^\n]*\n)(.*?)(?=^[ \t]*// [0-9A-Fa-f]{8}:|^}|\Z)',re.MULTILINE|re.DOTALL)
     def instruction(match):
         header,body=match.groups()
-        return header+('' if 'ppc_fallback_instruction(' in body else '    gcn_native_note_instruction();\n')+body
+        skipped='ppc_fallback_instruction(' in body or body.lstrip().startswith('// embedded data')
+        return header+('' if skipped else '    gcn_native_note_instruction();\n')+body
     result,count=pattern.subn(instruction,source)
     if not count:raise ValueError('Native page has no instruction retirement boundaries')
     return '#include "gcnllr/native_share.h"\n'+result
