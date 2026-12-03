@@ -1,5 +1,16 @@
 # gc-wii-core
 
+The native-first CPU fallback uses the instruction semantics in
+`powerpc-recomp-core/include/powerpc/interpreter.inc`. Consumers must supply a
+PowerPC core containing that interface through `GC_WII_POWERPC_CORE_DIR`.
+Instruction accounting and native-miss capture remain owned by this runtime.
+
+`GCN_DIAGNOSTIC_RINGS` and `GCN_COST_RING` are development build properties,
+both off for player builds. Disabling history preserves the functional XFB
+publication counter. Shared maintainer tools live in `tools/debug_transport.py`,
+`tools/artifact_closure.py` and `tools/workflow_support.py`; engines import these
+implementations from their pinned runtime core.
+
 Current licensing and the grant for existing owner contributions are documented in [LICENSE-SCOPE.md](LICENSE-SCOPE.md).
 
 Shared low-level machine/device source package extracted from `mstan/gcnllr`

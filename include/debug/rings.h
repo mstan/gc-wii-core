@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  *
- * gcnrecomp runtime — always-on diagnostic ring buffers.
+ * gcnrecomp runtime — development diagnostic ring buffers.
  *
- * PRINCIPLES: observability is a standing, always-on surface. These rings
- * record continuously from runtime start (Release too; bounded by eviction).
- * Probes QUERY a window; they never arm-then-run-then-hope. The recording
- * calls are cheap bounded-array writes on the hot path, so they stay compiled
- * in every build. Only the TCP query surface (debug_server.c) is env-gated.
+ * GCN_DIAGNOSTIC_RINGS selects recording at build time, off by default for
+ * player products. Development builds record continuously from runtime start;
+ * queries read history without arming it. Disabled queries report enabled=false.
+ * The XFB publication counter is functional state and remains available in
+ * every product. Listener selection is separately a development property.
  *
  * Four event classes the ROADMAP calls for, implemented as three rings:
  *   - MMIO ring       every access through the device-dispatch bus (mmio.c).

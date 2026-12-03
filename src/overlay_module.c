@@ -5,6 +5,8 @@
  * cpu/aot_module.h.
  */
 #include "cpu/overlay_module.h"
+#include "gcnllr/native_share.h"
+uint64_t gcn_native_retired_instructions;
 #include "cpu/overlay_binding.h"
 #include "cpu/aot_module.h"   /* gcn_aot_fnv1a64 -- one hash function, shared */
 #include "cpu/native_code.h"

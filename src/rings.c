@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Always-on diagnostic ring buffers (see include/debug/rings.h). Single-writer
+ * Development diagnostic ring buffers (see include/debug/rings.h). Single-writer
  * (main dispatch thread); the TCP server reads them from the same thread during
  * its pump, so no locking. Records are fixed-size structs in fixed-cap arrays;
  * a monotonic write count gives eviction (index = count & (cap-1)) and lets a
@@ -27,6 +27,10 @@ void gcn_ring_xfb_pub_set(u64 pubs) {
     __atomic_store_n(&s_xfb_pub_count, pubs, __ATOMIC_RELEASE);
 }
 
+#ifndef GCN_DIAGNOSTIC_RINGS_ENABLED
+#define GCN_DIAGNOSTIC_RINGS_ENABLED 0
+#endif
+#if GCN_DIAGNOSTIC_RINGS_ENABLED
 #include <stdio.h>
 #include <stdlib.h>      /* getenv/strtoul — GCN_WATCH parse (gcn_ring_watch_init) */
 #include <string.h>
@@ -894,3 +898,6 @@ void gcn_rings_reset(void) {
     s_gpr_probe_pc_count = 0;
     s_gpr_probe_mem_spec_count = 0;
 }
+#else
+#include "rings_disabled.inc"
+#endif

@@ -116,8 +116,10 @@ add_library(gcn_runtime_core STATIC
   ${GC_WII_POWERPC_CORE_DIR}/src/frontend/decoder.c
   ${GC_WII_POWERPC_CORE_DIR}/src/backend/ppc_cycles.c
 )
-option(GCN_COST_RING "Record the always-on bounded per-field cost ring" ON)
+option(GCN_COST_RING "Record development-only bounded per-field cost rings" OFF)
+option(GCN_DIAGNOSTIC_RINGS "Record development-only MMIO, CPU and device history" OFF)
 target_compile_definitions(gcn_runtime_core PRIVATE GCN_COST_RING_ENABLED=$<BOOL:${GCN_COST_RING}>)
+target_compile_definitions(gcn_runtime_core PRIVATE GCN_DIAGNOSTIC_RINGS_ENABLED=$<BOOL:${GCN_DIAGNOSTIC_RINGS}>)
 set(GCN_OVERLAY_LOOKUP "indexed" CACHE STRING "Native overlay lookup: indexed or search")
 set_property(CACHE GCN_OVERLAY_LOOKUP PROPERTY STRINGS indexed search)
 if(NOT GCN_OVERLAY_LOOKUP MATCHES "^(indexed|search)$")
@@ -126,7 +128,7 @@ endif()
 target_compile_definitions(gcn_runtime_core PRIVATE GCN_OVERLAY_INDEXED=$<STREQUAL:${GCN_OVERLAY_LOOKUP},indexed>)
 target_include_directories(gcn_runtime_core PUBLIC include)
 target_include_directories(gcn_runtime_core PRIVATE
-  ${GC_WII_POWERPC_CORE_DIR}/src)
+  ${GC_WII_POWERPC_CORE_DIR}/src ${GC_WII_POWERPC_CORE_DIR}/include)
 # trace.c emits the shared oracle record format (oracle/trace_format.h).
 target_include_directories(gcn_runtime_core PRIVATE ${GC_WII_TRACE_INCLUDE_DIR})
 if(NOT WIN32)

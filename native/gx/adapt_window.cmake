@@ -58,6 +58,12 @@ set_source_files_properties("${_gcnllr_device_cache_adapted}" TARGET_DIRECTORY a
 # Dawn's Windows loader requires absolute runtime search directories. A DLL
 # service cannot assume that the caller's executable sits beside Dawn/DXC.
 file(READ "${GXRUNTIME_DIR}/graphics/aurora/lib/webgpu/gpu.cpp" _gcnllr_gpu)
+if(MINGW)
+  string(PREPEND _gcnllr_gpu "#include \"${CMAKE_CURRENT_LIST_DIR}/dawn_mingw.hpp\"\n")
+  gcnllr_draw_packet_replace(_gcnllr_gpu
+    "g_instance = wgpu::CreateInstance(&instanceDescriptor);"
+    "g_instance = gc_wii::dawn_mingw::create_instance(instanceDescriptor, dawnInstanceDescriptor);")
+endif()
 string(PREPEND _gcnllr_gpu "#include <atomic>\n#include <SDL3/SDL_hints.h>\n")
 set(_gcnllr_display_viewport "  uint32_t viewport_width = surface_width;")
 string(FIND "${_gcnllr_gpu}" "${_gcnllr_display_viewport}" _gcnllr_display_offset)
