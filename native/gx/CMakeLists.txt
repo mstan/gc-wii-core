@@ -1,4 +1,16 @@
 get_filename_component(GC_WII_GX_ROOT "../.." ABSOLUTE BASE_DIR "${CMAKE_CURRENT_LIST_DIR}")
+if(MINGW AND TARGET aurora_core)
+  # MinGW implements the COM support wrappers in comdef.h. The donor's
+  # Microsoft-only support archive is unnecessary; BSTR uses oleaut32.
+  foreach(_link_property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
+    get_target_property(_aurora_links aurora_core ${_link_property})
+    if(_aurora_links)
+      list(REMOVE_ITEM _aurora_links comsuppw comsuppw.lib "$<LINK_ONLY:comsuppw.lib>")
+      set_property(TARGET aurora_core PROPERTY ${_link_property} "${_aurora_links}")
+    endif()
+  endforeach()
+  target_link_libraries(aurora_core PRIVATE oleaut32)
+endif()
 if(MINGW AND TARGET absl_time_zone)
   # MinGW's WinRT headers do not transitively declare the HSTRING functions
   # used by the pinned cctz source. Supply their public Windows declaration.
