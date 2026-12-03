@@ -2,6 +2,15 @@
 #pragma once
 #include <stdint.h>
 #include <stdio.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+/* Guest CPU owner-thread counter; dispatches can retire multiple opcodes. */
+extern uint64_t gcn_native_retired_instructions;
+static inline void gcn_native_note_instruction(void) {++gcn_native_retired_instructions;}
+#ifdef __cplusplus
+}
+#endif
 
 /* One line per guest processor. Replaced processors have no guest instruction
  * stream: label that basis explicitly instead of inventing retired opcodes. */

@@ -49,6 +49,18 @@ from pathlib import Path
 PAGE_SIZE = 4096
 BLOB_RE = re.compile(r"^([0-9A-Fa-f]{8})_([0-9A-Fa-f]{8})\.bin$")
 
+def count_native_instructions(source: str) -> str:
+    """Count actual generated instruction bodies, including chained entries.
+    Interpreter callbacks own their own count and are excluded here.
+    """
+    pattern=re.compile(r'(^[ \t]*// [0-9A-Fa-f]{8}:[^\n]*\n)(.*?)(?=^[ \t]*// [0-9A-Fa-f]{8}:|^}|\Z)',re.MULTILINE|re.DOTALL)
+    def instruction(match):
+        header,body=match.groups()
+        return header+('' if 'ppc_fallback_instruction(' in body else '    gcn_native_note_instruction();\n')+body
+    result,count=pattern.subn(instruction,source)
+    if not count:raise ValueError('Native page has no instruction retirement boundaries')
+    return '#include "gcnllr/native_share.h"\n'+result
+
 
 def fnv1a64(data: bytes) -> int:
     h = 0xCBF29CE484222325
@@ -153,6 +165,7 @@ def recompile(dolrecomp: Path, blob: Path, addr: int, suffix: str,
         print("  ! label mismatch: %s not found in %s -- refusing to register"
               % (want, chunks[0].name))
         return None
+    chunks[0].write_text(count_native_instructions(chunks[0].read_text(encoding='utf-8')),encoding='utf-8',newline='\n')
     return chunks[0]
 
 
