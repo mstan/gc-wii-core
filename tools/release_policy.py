@@ -1,7 +1,116 @@
 # SPDX-License-Identifier: MIT
 """Source and payload rules shared by the GameCube and Wii packagers."""
-import hashlib,subprocess,zipfile
-from pathlib import Path
+import codecs,hashlib,re,stat,subprocess,tarfile,zipfile
+from pathlib import Path,PurePosixPath
+
+# Release member classes, not a list of known game-image suffixes. In
+# particular, arbitrary .bin/.app files and unknown formats are never payloads.
+TEXT={'.json','.ini','.txt','.md','.py','._pth','.csv','.tsv','.xml','.plist',
+      '.rml','.rcss','.css','.html','.svg'}
+SOURCE=TEXT|{'.c','.cc','.cpp','.cxx','.h','.hh','.hpp','.hxx','.inc','.cmake',
+             '.in','.m','.mm','.s','.asm','.rc','.def','.sh','.bat','.ps1',
+             '.yml','.yaml','.toml','.rst','.js','.ts','.patch','.diff'}
+IMAGES={'.png':(b'\x89PNG\r\n\x1a\n',),'.jpg':(b'\xff\xd8\xff',),
+        '.jpeg':(b'\xff\xd8\xff',),'.gif':(b'GIF87a',b'GIF89a'),
+        '.ico':(b'\x00\x00\x01\x00',),'.bmp':(b'BM',),
+        '.ttf':(b'\x00\x01\x00\x00',b'ttcf'),'.otf':(b'OTTO',),
+        '.woff':(b'wOFF',),'.woff2':(b'wOF2',),'.spv':(b'\x03\x02\x23\x07',b'\x07\x23\x02\x03')}
+NATIVE=(b'MZ',b'\x7fELF',b'\xfe\xed\xfa\xce',b'\xce\xfa\xed\xfe',
+        b'\xfe\xed\xfa\xcf',b'\xcf\xfa\xed\xfe',b'\xca\xfe\xba\xbe',b'\xbe\xba\xfe\xca',
+        b'\xca\xfe\xba\xbf',b'\xbf\xba\xfe\xca')
+MACHINE_PATH=re.compile(r'(?<![A-Za-z0-9_])[A-Za-z]:[\\/]|/(?:Users|home)/',re.IGNORECASE)
+# Search binary strings, not random glyph/opcode bytes. Include short NUL-
+# terminated drive roots and longer embedded, unterminated strings.
+BINARY_STRINGS=re.compile(r'[^\x00-\x1f\x7f-\x9f\ufffd]{8,}|[^\x00-\x1f\x7f-\x9f\ufffd]{3,}(?=\x00|$)')
+FORBIDDEN_DIRS={'nand','firmware','private','saves','users','.git','__pycache__'}
+FORBIDDEN_NAMES={'config.ini','rom.cfg','boot.cfg','peripherals.cfg','game.log'}
+
+def member_path(name):
+    path=PurePosixPath(name)
+    if not name or '\\' in name or ':' in name or path.is_absolute() or '..' in path.parts or any(ord(c)<32 for c in name):
+        raise ValueError('Non-portable release member: '+name)
+    if any(part.lower() in FORBIDDEN_DIRS for part in path.parts) or path.name.lower() in FORBIDDEN_NAMES:
+        raise ValueError('Forbidden release payload: '+name)
+    return path
+
+def member_kind(name,head,scope):
+    path=member_path(name);suffix=path.suffix.lower();base=path.name.lower()
+    if scope=='python':
+        if suffix=='.pyc' and len(head)>=16 and head[2:4]==b'\r\n' and int.from_bytes(head[4:8],'little') in (0,1,3):return 'binary'
+        raise ValueError('Unexpected bundled Python member: '+name)
+    if scope=='release' and path.parts[:2]==('engine','python') and re.fullmatch(r'python[0-9]+\.zip',base):return 'python'
+    if scope=='source' or path.parts[0].lower()=='source':
+        if base.endswith('.tar.gz'):return 'tar'
+        if suffix=='.zip':return 'source'
+    notice=not suffix and re.search(r'(^|[-_])(licen[cs]e|copying|notice|authors|readme|third[-_]party)([-_]|$)',base)
+    if suffix in (SOURCE if scope=='source' else TEXT) or notice or base in {'makefile','cmakelists.txt','copying.lesser'}:
+        return 'text'
+    # Shared UI keeps the original image encoding when naming boxart.tga.
+    if suffix in IMAGES or suffix=='.tga':
+        if any(head.startswith(signatures) for signatures in IMAGES.values()):return 'binary'
+    if suffix=='.tga' and len(head)>=18 and head[1] in (0,1) and head[2] in (1,2,3,9,10,11) and head[16] in (8,15,16,24,32) and int.from_bytes(head[12:14],'little') and int.from_bytes(head[14:16],'little'):return 'binary'
+    native_name=suffix in {'.exe','.dll','.pyd','.dylib'} or bool(re.search(r'\.so(?:\.[0-9]+)*$',base)) or not suffix
+    if scope=='release' and native_name and head.startswith(NATIVE):return 'binary'
+    raise ValueError('Unapproved release member type: '+name)
+
+def scan(stream,label,kind):
+    """Scan every member, including native code and archive contents, bounded
+    to one chunk. UTF-16 strings cover Windows executable/debug paths too.
+    """
+    digest=hashlib.sha256();tail=b'';decoder=None
+    if kind=='text':
+        prefix=stream.read(4);stream.seek(0)
+        encoding='utf-16' if prefix.startswith((codecs.BOM_UTF16_LE,codecs.BOM_UTF16_BE)) else 'utf-8-sig'
+        decoder=codecs.getincrementaldecoder(encoding)()
+    while chunk:=stream.read(1024*1024):
+        digest.update(chunk);data=tail+chunk
+        # Compressed bytes are not path strings. Inspect each decompressed
+        # archive member below; scanning the compressed stream creates random
+        # byte matches and misses the actual contained paths.
+        if kind in {'python','source','tar'}:continue
+        views=(data.decode('utf-8',errors='replace'),*(data[offset:].decode(encoding,errors='replace')
+            for encoding in ('utf-16-le','utf-16-be') for offset in (0,1)))
+        strings=views if kind=='text' else (match[0] for view in views for match in BINARY_STRINGS.finditer(view))
+        if any(MACHINE_PATH.search(value.replace('\\/','/')) for value in strings):
+            raise ValueError('Machine path in release member: '+label)
+        if decoder:
+            try:
+                if '\x00' in decoder.decode(chunk):raise ValueError('Binary data in text release member: '+label)
+            except UnicodeError as error:raise ValueError('Invalid text release member: '+label) from error
+        tail=data[-4096:]
+    if decoder:
+        try:decoder.decode(b'',final=True)
+        except UnicodeError as error:raise ValueError('Invalid text release member: '+label) from error
+    return digest.hexdigest()
+
+def inspect_member(stream,name,scope='release',depth=0,label=None):
+    if depth>4:raise ValueError('Release archive nesting is too deep: '+name)
+    label=label or name;head=stream.read(32);stream.seek(0)
+    kind=member_kind(name,head,scope);digest=scan(stream,label,kind)
+    if kind in {'python','source','tar'}:
+        stream.seek(0);seen=set()
+        if kind=='tar':
+            with tarfile.open(fileobj=stream,mode='r:gz') as archive:
+                for item in archive:
+                    member_path(item.name)
+                    if item.name in seen:raise ValueError('Duplicate source archive member: '+label)
+                    seen.add(item.name)
+                    if item.isdir():continue
+                    if not item.isfile():raise ValueError('Linked/special source archive member: '+label+'!'+item.name)
+                    with archive.extractfile(item) as child:inspect_member(child,item.name,'source',depth+1,label+'!'+item.name)
+        else:
+            with zipfile.ZipFile(stream) as archive:
+                if MACHINE_PATH.search(archive.comment.decode('latin1')):raise ValueError('Machine path in embedded archive comment: '+label)
+                for item in archive.infolist():
+                    member_path(item.filename)
+                    if item.filename in seen:raise ValueError('Duplicate embedded archive member: '+label)
+                    seen.add(item.filename)
+                    mode=stat.S_IFMT(item.external_attr>>16)
+                    if mode not in (0,stat.S_IFREG,stat.S_IFDIR) or item.flag_bits&1:
+                        raise ValueError('Linked/encrypted embedded archive member: '+label+'!'+item.filename)
+                    if item.is_dir():continue
+                    with archive.open(item) as child:inspect_member(child,item.filename,kind,depth+1,label+'!'+item.filename)
+    return digest
 
 def default_source(root,*,detached=False):
     root=Path(root).resolve()
@@ -20,20 +129,12 @@ def default_source(root,*,detached=False):
 
 def payload(root):
     root=Path(root);result={}
-    forbidden={'nand','firmware','private','saves','users','.git','__pycache__'}
-    filenames={'nand.bin','keys.bin','otp.bin','seeprom.bin','ipl.bin','dsp_rom.bin','dsp_coef.bin','config.ini','game.log'}
-    extensions={'.iso','.gcm','.rvz','.wad','.dol','.elf','.gci','.raw','.sav','.dmp','.obj','.o'}
+    if root.is_symlink() or (hasattr(root,'is_junction') and root.is_junction()):raise ValueError('Linked release root: '+str(root))
     for path in root.rglob('*'):
         if path.is_symlink() or (hasattr(path,'is_junction') and path.is_junction()):raise ValueError('Linked release member: '+str(path))
         if not path.is_file():continue
         relative=path.relative_to(root);name=relative.as_posix()
-        if any(part.lower() in forbidden for part in relative.parts) or path.name.lower() in filenames or path.suffix.lower() in extensions:
-            raise ValueError('Forbidden release payload: '+name)
-        if path.suffix.lower() in {'.json','.ini','.txt','.md','._pth','.cmake'}:
-            text=path.read_text(encoding='utf-8',errors='replace')
-            if ':/Users/' in text.replace('\\','/') or ':\\Users\\' in text or 'F:/Projects/' in text.replace('\\','/') or 'G:/Temp/' in text.replace('\\','/'):
-                raise ValueError('Build-machine path in release member: '+name)
-        result[name]=hashlib.sha256(path.read_bytes()).hexdigest()
+        with path.open('rb') as stream:result[name]=inspect_member(stream,name)
     if not result:raise ValueError('Empty release payload')
     return result
 
@@ -42,5 +143,8 @@ def verify_zip(archive,root,expected):
     with zipfile.ZipFile(archive) as package:
         if len(package.namelist())!=len(expected) or set(package.namelist())!={prefix+n for n in expected}:raise ValueError('ZIP member set differs')
         for name,digest in expected.items():
-            if hashlib.sha256(package.read(prefix+name)).hexdigest()!=digest:raise ValueError('ZIP content differs: '+name)
+            actual=hashlib.sha256()
+            with package.open(prefix+name) as stream:
+                while chunk:=stream.read(1024*1024):actual.update(chunk)
+            if actual.hexdigest()!=digest:raise ValueError('ZIP content differs: '+name)
     if payload(root)!=expected:raise ValueError('Release payload changed during packaging')
