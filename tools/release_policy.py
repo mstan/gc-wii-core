@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# Related packaging-tool copy: mstan/x360llr tools/artifact_closure.py.
 """Source and payload rules shared by the GameCube and Wii packagers."""
 import codecs,getpass,hashlib,io,re,stat,subprocess,tarfile,tempfile,zipfile
 from pathlib import Path,PurePosixPath

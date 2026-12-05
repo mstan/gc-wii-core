@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Related packaging-tool copy: mstan/x360llr tools/artifact_closure.py.
 """Native dependency closure from wiillr tools/package_release.py.
 
 Retains the original wiillr implementation and GPL-3.0-or-later terms.
