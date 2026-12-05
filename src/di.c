@@ -477,12 +477,20 @@ static u8 di_execute_command(GcnDi* di, CPUState* cpu) {
         di->error_code = GCN_DI_ERR_NONE;
 
     switch (cmd) {
-    case GCN_DI_CMD_INQUIRY:                 /* ExecuteCommand:810-820 */
+    case GCN_DI_CMD_INQUIRY: {               /* ExecuteCommand:810-820 */
         /* Drive firmware ID (shuffle2's Wii dump). Faithful DMA into DIMAR. */
+        u32 available=0;
+        if(!gcn_mem_resolve(cpu,di->dimar,&available) || available<12) {
+            fprintf(stderr,"gcn di: invalid INQUIRY DMA destination %08X\n",di->dimar);
+            /* Like an invalid disc-read destination, finish through DEINT.
+             * This is a drive DMA failure, not the PPC's register-store DSI. */
+            return GCN_DI_INT_DEINT;
+        }
         mem_write32(cpu, di->dimar + 0, 0x00000002u);   /* revision / device code */
         mem_write32(cpu, di->dimar + 4, 0x20060526u);   /* release date */
         mem_write32(cpu, di->dimar + 8, 0x41000000u);   /* version */
         break;
+    }
 
     case GCN_DI_CMD_READ:                    /* ExecuteCommand:839-882 */
         switch (di->cmdbuf[0] & 0xFFu) {

@@ -5,6 +5,13 @@ The native-first CPU fallback uses the instruction semantics in
 PowerPC core containing that interface through `GC_WII_POWERPC_CORE_DIR`.
 Instruction accounting and native-miss capture remain owned by this runtime.
 
+Interpreter instruction fetch and decode lookahead read mapped RAM/ROM only;
+they never enter the data-device bus. An unbacked or unaligned executed fetch
+stops with a diagnostic (the current floor does not deliver ISI). Speculative
+cache-loop lookahead simply declines batching when a word is unavailable.
+DI INQUIRY validates its complete RAM destination before DMA and completes an
+invalid destination through the drive's DEINT path, without a PPC data fault.
+
 `GCN_DIAGNOSTIC_RINGS` and `GCN_COST_RING` are development build properties,
 both off for player builds. Disabling history preserves the functional XFB
 publication counter. Shared maintainer tools live in `tools/debug_transport.py`,
