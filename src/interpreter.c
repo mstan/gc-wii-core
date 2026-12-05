@@ -71,6 +71,21 @@ static char s_blob_dir[1024];
 static int s_capture_initialized;
 static int s_log_native_misses;
 
+/* Fetch and speculative decode never use the data/device bus. In particular,
+ * a cache-loop lookahead is not an executed guest memory access. */
+static bool peek_instruction(CPUState* cpu,u32 address,u32* value) {
+    if(address&3u)return false;
+    u32 available=0;
+    const u8* bytes=gcn_mem_resolve(cpu,address,&available);
+    if((!bytes || available<4) && cpu->rom_window && address>=GCN_ROM_WINDOW_BASE) {
+        const u32 offset=address-GCN_ROM_WINDOW_BASE;
+        if(offset<=cpu->rom_window_size && cpu->rom_window_size-offset>=4)
+            bytes=cpu->rom_window+offset,available=4;
+    }
+    if(!bytes || available<4)return false;
+    *value=read_be32(bytes);return true;
+}
+
 static u32 hash_pair(u32 a, u32 b) {
     u32 x = a * 0x9E3779B1u ^ b * 0x85EBCA77u;
     x ^= x >> 16;
@@ -233,6 +248,8 @@ static void write_page_blob(u32 page, u32 crc, const u8* bytes) {
 }
 
 int gcn_interpreter_note_native_miss(CPUState* cpu) {
+    u32 raw;
+    if(!peek_instruction(cpu,cpu->pc,&raw))return 0;
     capture_init();
     u32 page = 0;
     const u8* bytes = executable_page(cpu, cpu->pc, &page);
@@ -255,7 +272,6 @@ int gcn_interpreter_note_native_miss(CPUState* cpu) {
     }
 
     s_unique_miss_count++;
-    u32 raw = mem_read32(cpu, cpu->pc, cpu->pc);
     PPCInst inst = ppc_decode(raw, cpu->pc);
     gcn_ring_event(GCN_EV_NATIVE_MISS, cpu->pc, crc, cpu->pc);
     if (s_log_native_misses) {
@@ -387,7 +403,8 @@ static bool try_batch_cache_loop(CPUState* cpu, const PPCInst* in, u32 cia) {
     if (cpu->msr & 0x00008000u)          /* MSR[EE] (PPC bit 16) */
         return false;
 
-    const u32 raw2 = mem_read32(cpu, cia + 4u, cia + 4u);
+    u32 raw2;
+    if(!peek_instruction(cpu,cia+4u,&raw2))return false;
     PPCInst in2 = ppc_decode(raw2, cia + 4u);
     if (in2.op != PPC_OP_ADDI)
         return false;
@@ -398,7 +415,8 @@ static bool try_batch_cache_loop(CPUState* cpu, const PPCInst* in, u32 cia) {
     if (in->rA != 0u && in->rA == in->rB)       /* base register must stay constant */
         return false;
 
-    const u32 raw3 = mem_read32(cpu, cia + 8u, cia + 8u);
+    u32 raw3;
+    if(!peek_instruction(cpu,cia+8u,&raw3))return false;
     PPCInst in3 = ppc_decode(raw3, cia + 8u);
     if (in3.op != PPC_OP_BC)
         return false;
@@ -452,7 +470,12 @@ static bool try_batch_cache_loop(CPUState* cpu, const PPCInst* in, u32 cia) {
 
 int gcn_interpreter_step(CPUState* cpu) {
     const u32 cia = cpu->pc;
-    const u32 raw = mem_read32(cpu, cia, cia);
+    u32 raw;
+    if(!peek_instruction(cpu,cia,&raw)) {
+        fprintf(stderr,"[interpreter] instruction fetch is unaligned or unbacked pc=%08X\n",cia);
+        cpu->halted=true;cpu->halt_reason=GCN_HALT_EXCEPTION;
+        return 0; /* Deliberate loud-stop floor, not a fabricated data DSI. */
+    }
     PPCInst in = ppc_decode(raw, cia);
     if (try_batch_cache_loop(cpu, &in, cia))
         return 1;
