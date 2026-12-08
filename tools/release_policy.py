@@ -152,20 +152,30 @@ def inspect_member(stream,name,scope='release',depth=0,label=None,*,path_policy=
                     with archive.open(item) as child:inspect_member(child,item.filename,kind,depth+1,label+'!'+item.filename,path_policy=paths)
     return digest
 
-def default_source(root,*,detached=False):
+def source_identity(root,*,detached=False,purpose='release'):
+    """Identify exact clean review sources; releases keep default-history policy."""
+    if purpose not in ('release','review'):raise ValueError('Unknown packaging purpose')
     root=Path(root).resolve()
     def git(*args):return subprocess.check_output(['git','-C',str(root),*args],text=True).strip()
-    if git('status','--porcelain','--untracked-files=all'):raise ValueError('Release source tree is dirty: '+str(root))
+    if git('status','--porcelain','--untracked-files=all'):raise ValueError('Package source tree is dirty: '+str(root))
     remote=git('ls-remote','--symref','origin','HEAD').splitlines()
     reference=next((line.split()[1] for line in remote if line.startswith('ref: ')),None)
-    revision=next((line.split()[0] for line in remote if line.endswith('\tHEAD') and not line.startswith('ref: ')),None)
-    if not reference or not revision:raise ValueError('Cannot establish the remote default branch')
-    branch=git('rev-parse','--abbrev-ref','HEAD')
-    if branch!=reference.removeprefix('refs/heads/') and not(detached and branch=='HEAD'):
-        raise ValueError('Release source must use its default branch: '+str(root))
-    if subprocess.run(['git','-C',str(root),'merge-base','--is-ancestor','HEAD',revision],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode:
-        raise ValueError('Release source is not on current default history; fetch its default branch: '+str(root))
-    return git('rev-parse','HEAD')
+    default_revision=next((line.split()[0] for line in remote if line.endswith('\tHEAD') and not line.startswith('ref: ')),None)
+    if not reference or not default_revision:raise ValueError('Cannot establish the remote default branch')
+    branch=git('rev-parse','--abbrev-ref','HEAD');revision=git('rev-parse','HEAD')
+    on_default=subprocess.run(['git','-C',str(root),'merge-base','--is-ancestor',revision,default_revision],
+        stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0
+    if purpose=='release':
+        if branch!=reference.removeprefix('refs/heads/') and not(detached and branch=='HEAD'):
+            raise ValueError('Release source must use its default branch: '+str(root))
+        if not on_default:raise ValueError('Release source is not on current default history; fetch its default branch: '+str(root))
+    return {'commit':revision,'tree':git('rev-parse','HEAD^{tree}'),'branch':branch,
+            'default_branch':reference.removeprefix('refs/heads/'),'default_revision':default_revision,
+            'on_default_history':on_default,'purpose':purpose,'publishable':purpose=='release'}
+
+def default_source(root,*,detached=False):
+    return source_identity(root,detached=detached)['commit']
+
 
 def payload(root,*,path_policy=None):
     root=Path(root);result={};paths=path_policy or local_paths()
