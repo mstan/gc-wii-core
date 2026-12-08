@@ -15,6 +15,7 @@ The allow-list admits these classes:
 | Host programs/libraries | Approved native file names with PE, ELF or Mach-O headers |
 | Runtime text/configuration and notices | Supported text types, valid encoding and no machine paths |
 | UI pictures, fonts and shaders | Supported types and format headers; shared UI image naming is retained |
+| Bundled pipeline cache | `initial_pipeline_cache.db` with a SQLite header, holding exactly Aurora's schema-1 `aurora_schema`/`pipeline_cache` tables and indexes, with every configuration blob matching its declared size (at most 64 MiB) |
 | Bundled Python library | Application-local standard-library ZIP: bytecode plus explicitly named grammar/documentation resources |
 | Corresponding source | Source archives under `source/`, recursively checked against source/text/asset types |
 

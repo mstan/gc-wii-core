@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT
 # Related packaging-tool copy: mstan/x360llr tools/artifact_closure.py.
 """Source and payload rules shared by the GameCube and Wii packagers."""
-import codecs,getpass,hashlib,io,re,stat,subprocess,tarfile,tempfile,zipfile
+import codecs,getpass,hashlib,io,re,sqlite3,stat,subprocess,tarfile,tempfile,zipfile
 from pathlib import Path,PurePosixPath
-PAYLOAD_POLICY_VERSION=3
+PAYLOAD_POLICY_VERSION=4
 
 # Release member classes, not a list of known game-image suffixes. In
 # particular, arbitrary .bin/.app files and unknown formats are never payloads.
@@ -24,6 +24,13 @@ MACHINE_PATH=re.compile(r'(?<![A-Za-z0-9_])[A-Za-z]:[\\/]|/(?:Users|home)/',re.I
 # Search binary strings, not random glyph/opcode bytes. Include short NUL-
 # terminated drive roots and longer embedded, unterminated strings.
 BINARY_STRINGS=re.compile(r'[^\x00-\x1f\x7f-\x9f\ufffd]{8,}|[^\x00-\x1f\x7f-\x9f\ufffd]{3,}(?=\x00|$)')
+# Aurora's bundled initial pipeline cache (schema 1): render-state rows only.
+PIPELINE_CACHE='initial_pipeline_cache.db'
+PIPELINE_CACHE_LIMIT=64*1024*1024
+PIPELINE_CACHE_OBJECTS={('table','aurora_schema'),('table','pipeline_cache'),
+    ('index','sqlite_autoindex_pipeline_cache_1'),('index','pipeline_cache_load_order_idx')}
+PIPELINE_CACHE_COLUMNS=(('type','INTEGER'),('hash','INTEGER'),('config_version','INTEGER'),
+    ('config_size','INTEGER'),('config','BLOB'),('first_frame_used','INTEGER'))
 FORBIDDEN_DIRS={'nand','firmware','private','saves','users','.git','__pycache__'}
 FORBIDDEN_NAMES={'config.ini','rom.cfg','boot.cfg','peripherals.cfg','game.log'}
 
@@ -86,6 +93,7 @@ def member_kind(name,head,scope):
     if suffix in IMAGES or suffix=='.tga':
         if any(head.startswith(signatures) for signatures in IMAGES.values()):return 'binary'
     if suffix=='.tga' and len(head)>=18 and head[1] in (0,1) and head[2] in (1,2,3,9,10,11) and head[16] in (8,15,16,24,32) and int.from_bytes(head[12:14],'little') and int.from_bytes(head[14:16],'little'):return 'binary'
+    if scope=='release' and base==PIPELINE_CACHE and head.startswith(b'SQLite format 3\x00'):return 'pipeline-cache'
     native_name=suffix in {'.exe','.dll','.pyd','.dylib'} or bool(re.search(r'\.so(?:\.[0-9]+)*$',base)) or not suffix
     if scope=='release' and native_name and head.startswith(NATIVE):return 'binary'
     raise ValueError('Unapproved release member type: '+name)
@@ -119,6 +127,25 @@ def scan(stream,label,kind,paths,*,own_text=False):
         except UnicodeError as error:raise ValueError('Invalid text release member: '+label) from error
     return digest.hexdigest()
 
+def check_pipeline_cache(stream,label):
+    """Admit only Aurora's schema-1 tables and their fixed-size rows."""
+    stream.seek(0);data=stream.read(PIPELINE_CACHE_LIMIT+1)
+    if len(data)>PIPELINE_CACHE_LIMIT:raise ValueError('Pipeline cache is too large: '+label)
+    db=sqlite3.connect(':memory:')
+    try:
+        db.deserialize(data)
+        objects={(kind,name) for kind,name in db.execute("SELECT type,name FROM sqlite_master")}
+        columns=tuple((row[1],row[2].upper()) for row in db.execute('PRAGMA table_info(pipeline_cache)'))
+        schema=[row[0] for row in db.execute('SELECT value FROM aurora_schema')]
+        sizes=db.execute('SELECT COUNT(*) FROM pipeline_cache WHERE typeof(config)!=\'blob\' OR '
+                         'length(config)!=config_size').fetchone()[0]
+    except (sqlite3.Error,ValueError) as error:
+        raise ValueError('Invalid pipeline cache: '+label) from error
+    finally:
+        db.close()
+    if objects!=PIPELINE_CACHE_OBJECTS or columns!=PIPELINE_CACHE_COLUMNS or schema!=[1] or sizes:
+        raise ValueError('Pipeline cache holds other data: '+label)
+
 def inspect_member(stream,name,scope='release',depth=0,label=None,*,path_policy=None):
     if depth>4:raise ValueError('Release archive nesting is too deep: '+name)
     label=label or name;head=stream.read(32);stream.seek(0)
@@ -126,6 +153,7 @@ def inspect_member(stream,name,scope='release',depth=0,label=None,*,path_policy=
     path=PurePosixPath(name)
     own_text=scope=='release' and path.parts[:2]!=('engine','python') and path.parts[0].lower() not in {'source','licenses'}
     kind=member_kind(name,head,scope);digest=scan(stream,label,kind,paths,own_text=own_text and kind=='text')
+    if kind=='pipeline-cache':check_pipeline_cache(stream,label)
     if kind in {'python','source','tar'}:
         stream.seek(0);seen=set()
         if kind=='tar':
