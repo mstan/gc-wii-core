@@ -11,10 +11,13 @@ void gcn_cost_end_turn(u64 cycles) { (void)cycles; }
 void gcn_cost_owner_boundary(GcnCostOwner next) { (void)next; }
 void gcn_cost_thread_boundary(u64 cycles,u32 thread) { (void)cycles;(void)thread; }
 void gcn_cost_note_idle(u64 cycles) { (void)cycles; }
+void gcn_cost_note_pacing_wait_ns(u64 elapsed) { (void)elapsed; }
+void gcn_cost_note_vi_boundary(u64 period) { (void)period; }
+void gcn_cost_note_output_publication(u64 serial) { (void)serial; }
 void gcn_cost_finish_field(u64 field,u64 cycles) { (void)field;(void)cycles; }
 void gcn_cost_write_json(FILE* output,u32 limit) {
     (void)limit;
-    fputs("{\"enabled\":false,\"clock\":\"disabled\",\"clock_pair_overhead_ticks\":0,\"sampling_period\":257,\"written\":0,\"fields\":[]}",output);
+    fputs("{\"schema\":2,\"enabled\":false,\"clock\":\"disabled\",\"clock_pair_overhead_ticks\":0,\"sampling_period\":257,\"capacity\":16384,\"written\":0,\"retained\":0,\"dropped\":0,\"exported\":0,\"fields\":[]}",output);
 }
 #else
 #include <string.h>
@@ -41,6 +44,9 @@ static u32 turn_thread,last_thread_index;
 static unsigned bucket;
 static unsigned owner_bucket;
 static u64 owner_start;
+static u64 announced_period,last_field,publication,last_publication;
+static u64 aggregate_records;
+static bool initialized,turn_open,publication_seen,last_publication_seen;
 #ifdef _WIN32
 static u64 frequency;
 #endif
@@ -96,6 +102,8 @@ void gcn_cost_init(u64 cycles) {
     memset(&current,0,sizeof current);
     written=0;
     total_turns=0;
+    announced_period=last_field=publication=last_publication=aggregate_records=0;
+    turn_open=publication_seen=last_publication_seen=false;
     field_cycles=cycles;
     use_tsc=invariant_tsc();
     clock_overhead=UINT64_MAX;
@@ -110,6 +118,7 @@ void gcn_cost_init(u64 cycles) {
     owner_start=field_ticks;owner_bucket=GCN_COST_OWNER_HOST;
     gcn_cost_sampling=false;
     last_thread_index=0;
+    initialized=true;
 }
 
 static unsigned boundary_at(unsigned next,u64 now) {
@@ -135,6 +144,7 @@ void gcn_cost_owner_boundary(GcnCostOwner next) {
 }
 
 void gcn_cost_begin_turn(u64 cycles,u32 thread) {
+    turn_open=true;
     turn_cycles=cycles;
     turn_thread=thread;
     ++current.turns;
@@ -178,6 +188,29 @@ void gcn_cost_thread_boundary(u64 cycles,u32 thread) {
 
 void gcn_cost_note_idle(u64 cycles) {current.idle_skipped_cycles+=cycles;}
 
+void gcn_cost_note_pacing_wait_ns(u64 elapsed) {
+    if(!initialized)return;
+    if(elapsed>UINT64_MAX-current.pacing_wait_ns) {
+        current.pacing_wait_ns=UINT64_MAX;current.wait_clamped=true;
+    } else current.pacing_wait_ns+=elapsed;
+}
+
+void gcn_cost_note_vi_boundary(u64 next_period) {
+    if(!initialized)return;
+    ++current.vi_boundaries;
+    current.period_ns=current.vi_boundaries==1 ? announced_period : 0;
+    current.period_sum_ns+=announced_period;
+    if(!announced_period)++current.unknown_periods;
+    announced_period=next_period;
+    current.next_period_ns=next_period;
+}
+
+void gcn_cost_note_output_publication(u64 serial) {
+    if(!initialized)return;
+    if(publication_seen && serial<publication)current.output_publication_reset=true;
+    publication=serial;publication_seen=true;
+}
+
 void gcn_cost_end_turn(u64 cycles) {
     /* One clock per owner turn retains the preceding turn's end even when
      * that turn was not sampled. Nested device scopes remain sampled. */
@@ -186,6 +219,7 @@ void gcn_cost_end_turn(u64 cycles) {
     owner_at(GCN_COST_OWNER_HOST,now);
     turn_end_ticks=now;
     gcn_cost_sampling=false;
+    turn_open=false;
     charge_thread(cycles);
 }
 
@@ -196,6 +230,23 @@ void gcn_cost_finish_field(u64 field,u64 cycles) {
     current.field=field;
     current.guest_cycles=cycles-field_cycles;
     current.wall_ns=now-field_start;
+    current.work_ns=current.wall_ns>current.pacing_wait_ns ? current.wall_ns-current.pacing_wait_ns : 0;
+    current.wait_clamped|=current.pacing_wait_ns>current.wall_ns;
+    current.counter_reset=(written && field<last_field) || cycles<field_cycles;
+    current.field_span_known=written ? field>=last_field : current.vi_boundaries!=0;
+    current.field_span=written && field>=last_field ? field-last_field : current.vi_boundaries;
+    current.aggregated=current.vi_boundaries>1 || (current.field_span_known && current.field_span>1);
+    current.period_known=current.vi_boundaries==1 && !current.unknown_periods &&
+        !current.aggregated && !current.counter_reset;
+    if(!current.period_known)current.period_ns=0;
+    current.output_publication=publication;
+    current.output_publication_known=publication_seen;
+    current.output_delta_known=publication_seen && last_publication_seen &&
+        !current.output_publication_reset && publication>=last_publication;
+    if(current.output_delta_known)current.output_publication_delta=publication-last_publication;
+    if(current.aggregated)++aggregate_records;
+    last_field=field;
+    last_publication=publication;last_publication_seen=publication_seen;
     const u64 elapsed_ticks=ticks-field_ticks;
     if(elapsed_ticks) {
         /* Fixed-point conversion avoids changing host floating-point flags
@@ -227,16 +278,34 @@ void gcn_cost_write_json(FILE* output,u32 limit) {
         "host","dispatch","guest","invalidation","fifo","time","video",
         "dsp","ai","di","ios","ipc","graphics"
     };
-    u64 count=written<GCN_COST_RING_CAPACITY?written:GCN_COST_RING_CAPACITY;
+    const u64 retained=written<GCN_COST_RING_CAPACITY?written:GCN_COST_RING_CAPACITY;
+    u64 count=retained;
     if(count>limit)count=limit;
-    fprintf(output,"{\"clock\":\"%s\",\"clock_pair_overhead_ticks\":%llu,\"sampling_period\":257,\"written\":%llu,\"fields\":[",
-            use_tsc?"invariant-tsc":"monotonic",(unsigned long long)clock_overhead,(unsigned long long)written);
+    const u64 partial_wall=initialized ? now_ns()-field_start : 0;
+    fprintf(output,"{\"schema\":2,\"enabled\":true,\"initialized\":%s,\"clock\":\"%s\",\"clock_pair_overhead_ticks\":%llu,\"sampling_period\":257,\"capacity\":%u,\"written\":%llu,\"retained\":%llu,\"dropped\":%llu,\"exported\":%llu,\"omitted_by_limit\":%llu,\"oldest_sequence\":%llu,\"first_exported_sequence\":%llu,\"aggregated_records\":%llu,\"picture_marker\":\"display-copy-publication-not-pixel-equality\",\"partial_tail\":{\"wall_ns\":%llu,\"turns\":%llu,\"vi_boundaries\":%llu,\"turn_open\":%s,\"included_in_fields\":false},\"fields\":[",
+            initialized?"true":"false",initialized?(use_tsc?"invariant-tsc":"monotonic"):"uninitialized",
+            (unsigned long long)clock_overhead,GCN_COST_RING_CAPACITY,(unsigned long long)written,
+            (unsigned long long)retained,(unsigned long long)(written-retained),(unsigned long long)count,
+            (unsigned long long)(retained-count),(unsigned long long)(written-retained),
+            (unsigned long long)(written-count),(unsigned long long)aggregate_records,
+            (unsigned long long)partial_wall,(unsigned long long)current.turns,
+            (unsigned long long)current.vi_boundaries,turn_open?"true":"false");
     for(u64 sequence=written-count;sequence<written;++sequence) {
         const GcnCostField* row=&ring[sequence&(GCN_COST_RING_CAPACITY-1u)];
-        fprintf(output,"%s{\"field\":%llu,\"guest_cycles\":%llu,\"wall_ns\":%llu,\"turns\":%llu,\"sampled_turns\":%llu,\"sampled_exclusive_ns\":{",
+        fprintf(output,"%s{\"field\":%llu,\"guest_cycles\":%llu,\"wall_ns\":%llu,\"turns\":%llu,\"sampled_turns\":%llu,",
                 sequence==written-count?"":",",(unsigned long long)row->field,
                 (unsigned long long)row->guest_cycles,(unsigned long long)row->wall_ns,
                 (unsigned long long)row->turns,(unsigned long long)row->sampled_turns);
+        fprintf(output,"\"period_ns\":%llu,\"period_known\":%s,\"next_period_ns\":%llu,\"period_sum_ns\":%llu,\"unknown_periods\":%u,\"pacing_wait_ns\":%llu,\"work_ns\":%llu,\"wait_clamped\":%s,\"vi_boundaries\":%llu,\"field_span\":%llu,\"field_span_known\":%s,\"aggregated\":%s,\"counter_reset\":%s,\"output_publication\":%llu,\"output_publication_known\":%s,\"output_publication_delta\":%llu,\"output_delta_known\":%s,\"output_publication_reset\":%s,\"picture_publication\":%s,\"sampled_exclusive_ns\":{",
+                (unsigned long long)row->period_ns,row->period_known?"true":"false",
+                (unsigned long long)row->next_period_ns,(unsigned long long)row->period_sum_ns,row->unknown_periods,
+                (unsigned long long)row->pacing_wait_ns,(unsigned long long)row->work_ns,row->wait_clamped?"true":"false",
+                (unsigned long long)row->vi_boundaries,(unsigned long long)row->field_span,
+                row->field_span_known?"true":"false",row->aggregated?"true":"false",row->counter_reset?"true":"false",
+                (unsigned long long)row->output_publication,row->output_publication_known?"true":"false",
+                (unsigned long long)row->output_publication_delta,row->output_delta_known?"true":"false",
+                row->output_publication_reset?"true":"false",
+                row->output_delta_known && row->output_publication_delta?"true":"false");
         for(unsigned i=0;i<GCN_COST_BUCKET_COUNT;++i)
             fprintf(output,"%s\"%s\":%llu",i?",":"",names[i],(unsigned long long)row->sampled_ns[i]);
         fprintf(output,"},\"measured_exclusive_ns\":{\"host\":%llu,\"execution\":%llu,\"devices\":%llu,\"graphics\":%llu},\"no_thread_cycles\":%llu,\"other_thread_cycles\":%llu,\"idle_skipped_cycles\":%llu,\"threads\":[",

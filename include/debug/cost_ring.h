@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-#define GCN_COST_RING_CAPACITY 2048u
+#define GCN_COST_RING_CAPACITY 16384u
 #define GCN_COST_THREAD_CAPACITY 16u
 #ifndef GCN_COST_RING_ENABLED
 #define GCN_COST_RING_ENABLED 1
@@ -52,6 +52,14 @@ typedef struct {
     GcnCostThread threads[GCN_COST_THREAD_CAPACITY];
     u64 no_thread_cycles,other_thread_cycles,idle_skipped_cycles;
     u32 thread_count;
+    /* Annotations are independent of the raw timing partitions above. A VI
+     * callback announces the period starting at its boundary; period_ns is
+     * the previous announcement and is known only for one complete interval. */
+    u64 period_ns,next_period_ns,period_sum_ns,pacing_wait_ns,work_ns;
+    u64 field_span,vi_boundaries,output_publication,output_publication_delta;
+    u32 unknown_periods;
+    bool period_known,field_span_known,aggregated,wait_clamped,counter_reset;
+    bool output_publication_known,output_delta_known,output_publication_reset;
 } GcnCostField;
 
 /* Frequent scopes are sampled once per 257 turns. Recorded nanoseconds are
@@ -87,6 +95,12 @@ void gcn_cost_owner_boundary(GcnCostOwner);
 /* Account thread changes inside an event-owner turn without adding clocks. */
 void gcn_cost_thread_boundary(u64 guest_cycles,u32 current_thread);
 void gcn_cost_note_idle(u64 skipped_cycles);
+/* These annotations read no clock. Consumers must compile out any additional
+ * wait-clock reads when GCN_COST_RING_ENABLED is false. Waits stay in the raw
+ * owner/sample totals. Publication means a copy generation, not pixel change. */
+void gcn_cost_note_pacing_wait_ns(u64 elapsed_ns);
+void gcn_cost_note_vi_boundary(u64 next_period_ns);
+void gcn_cost_note_output_publication(u64 serial);
 void gcn_cost_finish_field(u64 field,u64 guest_cycles);
 void gcn_cost_write_json(FILE*,u32 limit);
 
