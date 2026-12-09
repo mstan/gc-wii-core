@@ -238,13 +238,16 @@ static bool s_vectors_installed;
 bool gcn_dispatch_vectors_installed(void) { return s_vectors_installed; }
 
 static bool gcn_dispatch_syscall_vector(const CPUState* ctx) {
-    if (!ctx->ram || ctx->ram_size < 0xD00u) return false;
-    for (u32 offset = 0xC00u; offset < 0xD00u; offset += 4u) {
-        const u8* word = ctx->ram + offset;
-        if (word[0] == 0x4Cu && word[1] == 0x00u && word[2] == 0x00u && word[3] == 0x64u)
-            return true;
-    }
-    return false;
+    /* The SDK's system-call vector replaces the generic exception handler
+     * that __OSExceptionInit first copied to 0xC00, after every other vector
+     * is installed: mfspr r9,HID0; ori r10,r9,8; mtspr HID0,r10; isync; sync;
+     * mtspr HID0,r9; rfi. The generic handler also ends in rfi, so the whole
+     * sequence is required. */
+    static const u8 handler[28] = {
+        0x7D,0x30,0xFA,0xA6, 0x61,0x2A,0x00,0x08, 0x7D,0x50,0xFB,0xA6, 0x4C,0x00,0x01,0x2C,
+        0x7C,0x00,0x04,0xAC, 0x7D,0x30,0xFB,0xA6, 0x4C,0x00,0x00,0x64};
+    return ctx->ram && ctx->ram_size >= 0xC00u + sizeof handler &&
+           memcmp(ctx->ram + 0xC00u, handler, sizeof handler) == 0;
 }
 
 /* ===========================================================================

@@ -42,10 +42,10 @@ void      gcn_dispatch_arm_bs1_snapshot(u32 len);
 const u8* gcn_dispatch_bs1_snapshot(u32* len_out);
 
 /* GCN_STOP_AT_VECTORS=1: end the run at the first device-service boundary
- * (every 4096 blocks) after the firmware has installed its system-call
- * vector: an `rfi` (0x4C000064) in MEM1[0x00000C00, +0x100). The IPL's OS
- * installs the other exception vectors before this one, so it marks the
- * reset-boot capture's completion. True once that stop happened. */
+ * (every 4096 blocks) after the firmware has installed the SDK system-call
+ * handler at 0x00000C00. The OS writes it after all other exception vectors,
+ * so it marks the reset-boot capture's completion. True once that stop
+ * happened. */
 bool gcn_dispatch_vectors_installed(void);
 
 /* GCN_THROTTLE=1: paces emulated time to wall-clock time. Matches vi.h's
