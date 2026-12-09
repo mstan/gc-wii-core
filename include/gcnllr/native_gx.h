@@ -171,6 +171,12 @@ typedef struct {
     void (*release)(void* handle);
 } GcnllrNativeGxRollbackApi;
 typedef const GcnllrNativeGxRollbackApi* (*GcnllrNativeGxGetRollbackApi)(uint32_t abi);
+/* gcnllr_native_gx_request_rollback(GCNLLR_NATIVE_GX_ROLLBACK_ABI) opts in
+ * before the first start: the EFB and raster depth attachments then get copy
+ * usage (single-sample only). Without it the renderer creates exactly the
+ * attachments it always did, and the rollback API stays unavailable. Returns
+ * 1 when accepted, 0 after start, for another ABI or a non-retail build. */
+typedef int (*GcnllrNativeGxRequestRollback)(uint32_t abi);
 
 /* Optional GameCube input export. It does not change the renderer ABI used
  * by hosts with their own controller stack. */

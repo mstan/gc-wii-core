@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "gpu_bridge.hpp"
+// Defined in the adapted Aurora device source; set only by
+// gcnllr_native_gx_request_rollback before the renderer starts.
+extern "C" bool gcnllr_gx_rollback_copies;
 #include "display_aspect.hpp"
 #include "efb_geometry.hpp"
 #include "webgpu/gpu_prof.hpp"
@@ -625,7 +628,8 @@ bool set_internal_scale(uint32_t scale) {
     raster_color=gpu::create_render_texture(width,height,true);
     raster_resolved=gpu::g_graphicsConfig.msaaSamples>1?gpu::create_render_texture(width,height,false):raster_color;
     wgpu::TextureUsage depth_usage=wgpu::TextureUsage::RenderAttachment|wgpu::TextureUsage::TextureBinding;
-    if(gpu::g_graphicsConfig.msaaSamples==1)depth_usage|=wgpu::TextureUsage::CopySrc|wgpu::TextureUsage::CopyDst;
+    if(gcnllr_gx_rollback_copies && gpu::g_graphicsConfig.msaaSamples==1)
+        depth_usage|=wgpu::TextureUsage::CopySrc|wgpu::TextureUsage::CopyDst;
     const wgpu::TextureDescriptor depth_desc{.label="Independent high-resolution depth",
         .usage=depth_usage,
         .size={width,height,1},.format=depth.format,.sampleCount=gpu::g_graphicsConfig.msaaSamples};

@@ -7,7 +7,7 @@ struct RollbackEfb {
 };
 
 bool rollback_efb_supported() {
-    return gpu::g_graphicsConfig.msaaSamples==1 && gpu::g_frameBuffer.texture &&
+    return gcnllr_gx_rollback_copies && gpu::g_graphicsConfig.msaaSamples==1 && gpu::g_frameBuffer.texture &&
         gpu::g_depthBuffer.view && gpu::g_frameBuffer.size.width &&
         gpu::g_frameBuffer.size.height &&
         gpu::g_depthBuffer.format==wgpu::TextureFormat::Depth32Float;

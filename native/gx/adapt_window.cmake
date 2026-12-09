@@ -69,10 +69,13 @@ string(FIND "${_gcnllr_gpu}" "${_gcnllr_depth_copy}" _gcnllr_depth_copy_at)
 if(_gcnllr_depth_copy_at EQUAL -1)
   message(FATAL_ERROR "Pinned native depth texture usage differs")
 endif()
+# Rollback copies the depth attachment, so it needs copy usage. Only a host
+# that asked for rollback before the renderer started gets it
+# (gcnllr_native_gx_request_rollback); every other build keeps the pinned usage.
 string(REPLACE "${_gcnllr_depth_copy}"
-  ".label = \"Depth texture\",\n      .usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding |\n               (g_graphicsConfig.msaaSamples == 1 ? (wgpu::TextureUsage::CopySrc | wgpu::TextureUsage::CopyDst) : wgpu::TextureUsage{}),"
+  ".label = \"Depth texture\",\n      .usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding |\n               (gcnllr_gx_rollback_copies && g_graphicsConfig.msaaSamples == 1 ? (wgpu::TextureUsage::CopySrc | wgpu::TextureUsage::CopyDst) : wgpu::TextureUsage{}),"
   _gcnllr_gpu "${_gcnllr_gpu}")
-string(PREPEND _gcnllr_gpu "#include <atomic>\n#include <SDL3/SDL_hints.h>\n")
+string(PREPEND _gcnllr_gpu "#include <atomic>\n#include <SDL3/SDL_hints.h>\nextern \"C\" { bool gcnllr_gx_rollback_copies = false; }\n")
 set(_gcnllr_display_viewport "  uint32_t viewport_width = surface_width;")
 string(FIND "${_gcnllr_gpu}" "${_gcnllr_display_viewport}" _gcnllr_display_offset)
 if(_gcnllr_display_offset EQUAL -1)
