@@ -14,6 +14,9 @@ void gcn_cost_note_idle(u64 cycles) { (void)cycles; }
 void gcn_cost_note_pacing_wait_ns(u64 elapsed) { (void)elapsed; }
 void gcn_cost_note_vi_boundary(u64 period) { (void)period; }
 void gcn_cost_note_output_publication(u64 serial) { (void)serial; }
+u64 gcn_cost_renderer_scope_begin(void) { return 0; }
+void gcn_cost_renderer_scope_end(u64 token,bool normal) { (void)token;(void)normal; }
+void gcn_cost_renderer_scope_invalidate(u32 reasons) { (void)reasons; }
 void gcn_cost_finish_field(u64 field,u64 cycles) { (void)field;(void)cycles; }
 void gcn_cost_write_json(FILE* output,u32 limit) {
     (void)limit;
@@ -47,6 +50,11 @@ static u64 owner_start;
 static u64 announced_period,last_field,publication,last_publication;
 static u64 aggregate_records;
 static bool initialized,turn_open,publication_seen,last_publication_seen;
+#define RENDERER_SCOPE_CAPACITY 32u
+static u64 renderer_tokens[RENDERER_SCOPE_CAPACITY],renderer_sequence,renderer_pending_ticks;
+static u32 renderer_depth;
+static bool renderer_invalid;
+static u32 renderer_poisoned;
 #ifdef _WIN32
 static u64 frequency;
 #endif
@@ -92,6 +100,15 @@ static u64 ticks_now(void) {
     return now_ns();
 }
 
+static void renderer_reject(u32 reasons) {
+    if((current.renderer_scope_invalid_reasons&reasons)!=reasons)
+        ++current.renderer_scope_errors;
+    current.renderer_scope_invalid_reasons|=reasons;
+    current.non_input_renderer_execution_ns=0;
+    renderer_pending_ticks=0;
+    renderer_invalid=true;
+}
+
 void gcn_cost_init(u64 cycles) {
 #ifdef _WIN32
     LARGE_INTEGER value;
@@ -100,6 +117,13 @@ void gcn_cost_init(u64 cycles) {
 #endif
     memset(ring,0,sizeof ring);
     memset(&current,0,sizeof current);
+    /* A reset cannot silently heal a still-live or incorrectly paired guard.
+     * Keep its tokens/depth until matching closes; pairing poison lasts for
+     * this process. No machine state or ordinary cost-reset policy changes. */
+    renderer_pending_ticks=0;
+    renderer_invalid=false;
+    if(renderer_depth || renderer_poisoned)
+        renderer_reject(GCN_COST_RENDERER_RESET|renderer_poisoned);
     written=0;
     total_turns=0;
     announced_period=last_field=publication=last_publication=aggregate_records=0;
@@ -135,12 +159,61 @@ unsigned gcn_cost_boundary(unsigned next) {
 }
 
 static void owner_at(unsigned next,u64 now) {
-    current.measured_ns[owner_bucket]+=now-owner_start;
+    const u64 elapsed=now-owner_start;
+    current.measured_ns[owner_bucket]+=elapsed;
+    if(renderer_depth && !renderer_invalid && !renderer_poisoned &&
+       owner_bucket==GCN_COST_OWNER_EXECUTION) {
+        if(elapsed>UINT64_MAX-renderer_pending_ticks) {
+            renderer_poisoned|=GCN_COST_RENDERER_OVERFLOW;renderer_reject(GCN_COST_RENDERER_OVERFLOW);
+        } else renderer_pending_ticks+=elapsed;
+    }
     owner_start=now;owner_bucket=next;
 }
 
 void gcn_cost_owner_boundary(GcnCostOwner next) {
     owner_at((unsigned)next,ticks_now());
+}
+
+u64 gcn_cost_renderer_scope_begin(void) {
+    if(!initialized)return 0;
+    owner_at(owner_bucket,ticks_now());
+    ++current.renderer_scope_begin_calls;
+    if(!renderer_depth) {
+        renderer_pending_ticks=0;renderer_invalid=false;
+    }
+    if(renderer_poisoned) {renderer_reject(renderer_poisoned);return 0;}
+    if(renderer_depth==RENDERER_SCOPE_CAPACITY || renderer_sequence==UINT64_MAX) {
+        renderer_poisoned|=GCN_COST_RENDERER_OVERFLOW;renderer_reject(GCN_COST_RENDERER_OVERFLOW);return 0;
+    }
+    const u64 token=++renderer_sequence;
+    renderer_tokens[renderer_depth++]=token;
+    if(renderer_depth>current.renderer_scope_max_depth)
+        current.renderer_scope_max_depth=renderer_depth;
+    return token;
+}
+
+void gcn_cost_renderer_scope_end(u64 token,bool normal_return) {
+    if(!initialized || !token)return;
+    owner_at(owner_bucket,ticks_now());
+    ++current.renderer_scope_end_calls;
+    if(!renderer_depth || renderer_tokens[renderer_depth-1]!=token) {
+        renderer_poisoned|=GCN_COST_RENDERER_PAIRING;renderer_reject(GCN_COST_RENDERER_PAIRING);return;
+    }
+    ++current.renderer_scope_matched_ends;
+    if(!normal_return)renderer_reject(GCN_COST_RENDERER_NONLOCAL);
+    --renderer_depth;
+    if(!renderer_depth) {
+        if(!renderer_invalid && !renderer_poisoned && !current.renderer_scope_invalid_reasons) {
+            if(renderer_pending_ticks>UINT64_MAX-current.non_input_renderer_execution_ns) {
+                renderer_poisoned|=GCN_COST_RENDERER_OVERFLOW;renderer_reject(GCN_COST_RENDERER_OVERFLOW);
+            } else current.non_input_renderer_execution_ns+=renderer_pending_ticks;
+        }
+        renderer_pending_ticks=0;
+    }
+}
+
+void gcn_cost_renderer_scope_invalidate(u32 reasons) {
+    if(initialized && renderer_depth && reasons)renderer_reject(reasons);
 }
 
 void gcn_cost_begin_turn(u64 cycles,u32 thread) {
@@ -190,6 +263,7 @@ void gcn_cost_note_idle(u64 cycles) {current.idle_skipped_cycles+=cycles;}
 
 void gcn_cost_note_pacing_wait_ns(u64 elapsed) {
     if(!initialized)return;
+    if(renderer_depth)renderer_reject(GCN_COST_RENDERER_PACING);
     if(elapsed>UINT64_MAX-current.pacing_wait_ns) {
         current.pacing_wait_ns=UINT64_MAX;current.wait_clamped=true;
     } else current.pacing_wait_ns+=elapsed;
@@ -197,6 +271,7 @@ void gcn_cost_note_pacing_wait_ns(u64 elapsed) {
 
 void gcn_cost_note_vi_boundary(u64 next_period) {
     if(!initialized)return;
+    if(renderer_depth)renderer_reject(GCN_COST_RENDERER_FIELD);
     ++current.vi_boundaries;
     current.period_ns=current.vi_boundaries==1 ? announced_period : 0;
     current.period_sum_ns+=announced_period;
@@ -233,6 +308,9 @@ void gcn_cost_finish_field(u64 field,u64 cycles) {
     current.work_ns=current.wall_ns>current.pacing_wait_ns ? current.wall_ns-current.pacing_wait_ns : 0;
     current.wait_clamped|=current.pacing_wait_ns>current.wall_ns;
     current.counter_reset=(written && field<last_field) || cycles<field_cycles;
+    if(current.counter_reset)renderer_reject(GCN_COST_RENDERER_RESET);
+    current.renderer_scope_open_depth=renderer_depth;
+    if(renderer_depth)renderer_reject(GCN_COST_RENDERER_FIELD);
     current.field_span_known=written ? field>=last_field : current.vi_boundaries!=0;
     current.field_span=written && field>=last_field ? field-last_field : current.vi_boundaries;
     current.aggregated=current.vi_boundaries>1 || (current.field_span_known && current.field_span>1);
@@ -264,9 +342,18 @@ void gcn_cost_finish_field(u64 field,u64 cycles) {
             const u64 value=current.measured_ns[i];
             current.measured_ns[i]=(value>>shift)*scale+((value&mask)*scale>>shift);
         }
-    }
+        const u64 renderer_ticks=current.non_input_renderer_execution_ns;
+        current.non_input_renderer_execution_ns=(renderer_ticks>>shift)*scale+
+            ((renderer_ticks&mask)*scale>>shift);
+        if(current.non_input_renderer_execution_ns>current.measured_ns[GCN_COST_OWNER_EXECUTION])
+            renderer_reject(GCN_COST_RENDERER_OVERFLOW);
+    } else renderer_reject(GCN_COST_RENDERER_OVERFLOW);
+    current.renderer_scope_valid=!current.renderer_scope_invalid_reasons &&
+        !renderer_poisoned && !renderer_depth;
     ring[written++&(GCN_COST_RING_CAPACITY-1u)]=current;
     memset(&current,0,sizeof current);
+    if(renderer_depth)renderer_reject(GCN_COST_RENDERER_FIELD);
+    if(renderer_poisoned)renderer_reject(renderer_poisoned);
     field_cycles=cycles;
     field_start=now;
     field_ticks=ticks;
@@ -282,21 +369,23 @@ void gcn_cost_write_json(FILE* output,u32 limit) {
     u64 count=retained;
     if(count>limit)count=limit;
     const u64 partial_wall=initialized ? now_ns()-field_start : 0;
-    fprintf(output,"{\"schema\":2,\"enabled\":true,\"initialized\":%s,\"clock\":\"%s\",\"clock_pair_overhead_ticks\":%llu,\"sampling_period\":257,\"capacity\":%u,\"written\":%llu,\"retained\":%llu,\"dropped\":%llu,\"exported\":%llu,\"omitted_by_limit\":%llu,\"oldest_sequence\":%llu,\"first_exported_sequence\":%llu,\"aggregated_records\":%llu,\"picture_marker\":\"display-copy-publication-not-pixel-equality\",\"partial_tail\":{\"wall_ns\":%llu,\"turns\":%llu,\"vi_boundaries\":%llu,\"turn_open\":%s,\"included_in_fields\":false},\"fields\":[",
+    fprintf(output,"{\"schema\":2,\"enabled\":true,\"initialized\":%s,\"clock\":\"%s\",\"clock_pair_overhead_ticks\":%llu,\"sampling_period\":257,\"capacity\":%u,\"written\":%llu,\"retained\":%llu,\"dropped\":%llu,\"exported\":%llu,\"omitted_by_limit\":%llu,\"oldest_sequence\":%llu,\"first_exported_sequence\":%llu,\"aggregated_records\":%llu,\"picture_marker\":\"display-copy-publication-not-pixel-equality\",\"partial_tail\":{\"wall_ns\":%llu,\"turns\":%llu,\"vi_boundaries\":%llu,\"turn_open\":%s,\"included_in_fields\":false,\"renderer_scope_depth\":%u,\"renderer_scope_invalid_reasons\":%u,\"renderer_scope_errors\":%u,\"renderer_scope_poisoned\":%s},\"renderer_scope_capacity\":%u,\"fields\":[",
             initialized?"true":"false",initialized?(use_tsc?"invariant-tsc":"monotonic"):"uninitialized",
             (unsigned long long)clock_overhead,GCN_COST_RING_CAPACITY,(unsigned long long)written,
             (unsigned long long)retained,(unsigned long long)(written-retained),(unsigned long long)count,
             (unsigned long long)(retained-count),(unsigned long long)(written-retained),
             (unsigned long long)(written-count),(unsigned long long)aggregate_records,
             (unsigned long long)partial_wall,(unsigned long long)current.turns,
-            (unsigned long long)current.vi_boundaries,turn_open?"true":"false");
+            (unsigned long long)current.vi_boundaries,turn_open?"true":"false",
+            renderer_depth,current.renderer_scope_invalid_reasons,current.renderer_scope_errors,
+            renderer_poisoned?"true":"false",RENDERER_SCOPE_CAPACITY);
     for(u64 sequence=written-count;sequence<written;++sequence) {
         const GcnCostField* row=&ring[sequence&(GCN_COST_RING_CAPACITY-1u)];
         fprintf(output,"%s{\"field\":%llu,\"guest_cycles\":%llu,\"wall_ns\":%llu,\"turns\":%llu,\"sampled_turns\":%llu,",
                 sequence==written-count?"":",",(unsigned long long)row->field,
                 (unsigned long long)row->guest_cycles,(unsigned long long)row->wall_ns,
                 (unsigned long long)row->turns,(unsigned long long)row->sampled_turns);
-        fprintf(output,"\"period_ns\":%llu,\"period_known\":%s,\"next_period_ns\":%llu,\"period_sum_ns\":%llu,\"unknown_periods\":%u,\"pacing_wait_ns\":%llu,\"work_ns\":%llu,\"wait_clamped\":%s,\"vi_boundaries\":%llu,\"field_span\":%llu,\"field_span_known\":%s,\"aggregated\":%s,\"counter_reset\":%s,\"output_publication\":%llu,\"output_publication_known\":%s,\"output_publication_delta\":%llu,\"output_delta_known\":%s,\"output_publication_reset\":%s,\"picture_publication\":%s,\"sampled_exclusive_ns\":{",
+        fprintf(output,"\"period_ns\":%llu,\"period_known\":%s,\"next_period_ns\":%llu,\"period_sum_ns\":%llu,\"unknown_periods\":%u,\"pacing_wait_ns\":%llu,\"work_ns\":%llu,\"wait_clamped\":%s,\"vi_boundaries\":%llu,\"field_span\":%llu,\"field_span_known\":%s,\"aggregated\":%s,\"counter_reset\":%s,\"output_publication\":%llu,\"output_publication_known\":%s,\"output_publication_delta\":%llu,\"output_delta_known\":%s,\"output_publication_reset\":%s,\"picture_publication\":%s,",
                 (unsigned long long)row->period_ns,row->period_known?"true":"false",
                 (unsigned long long)row->next_period_ns,(unsigned long long)row->period_sum_ns,row->unknown_periods,
                 (unsigned long long)row->pacing_wait_ns,(unsigned long long)row->work_ns,row->wait_clamped?"true":"false",
@@ -306,6 +395,14 @@ void gcn_cost_write_json(FILE* output,u32 limit) {
                 (unsigned long long)row->output_publication_delta,row->output_delta_known?"true":"false",
                 row->output_publication_reset?"true":"false",
                 row->output_delta_known && row->output_publication_delta?"true":"false");
+        fprintf(output,"\"non_input_renderer_execution_ns\":%llu,\"renderer_scope_begin_calls\":%llu,\"renderer_scope_end_calls\":%llu,\"renderer_scope_matched_ends\":%llu,\"renderer_scope_max_depth\":%u,\"renderer_scope_open_depth\":%u,\"renderer_scope_errors\":%u,\"renderer_scope_invalid_reasons\":%u,\"renderer_scope_valid\":%s,\"sampled_exclusive_ns\":{",
+                (unsigned long long)row->non_input_renderer_execution_ns,
+                (unsigned long long)row->renderer_scope_begin_calls,
+                (unsigned long long)row->renderer_scope_end_calls,
+                (unsigned long long)row->renderer_scope_matched_ends,
+                row->renderer_scope_max_depth,row->renderer_scope_open_depth,
+                row->renderer_scope_errors,row->renderer_scope_invalid_reasons,
+                row->renderer_scope_valid?"true":"false");
         for(unsigned i=0;i<GCN_COST_BUCKET_COUNT;++i)
             fprintf(output,"%s\"%s\":%llu",i?",":"",names[i],(unsigned long long)row->sampled_ns[i]);
         fprintf(output,"},\"measured_exclusive_ns\":{\"host\":%llu,\"execution\":%llu,\"devices\":%llu,\"graphics\":%llu},\"no_thread_cycles\":%llu,\"other_thread_cycles\":%llu,\"idle_skipped_cycles\":%llu,\"threads\":[",
