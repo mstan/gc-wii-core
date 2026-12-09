@@ -230,6 +230,23 @@ const u8* gcn_dispatch_bs1_snapshot(u32* len_out) {
     return s_bs1_snap;
 }
 
+/* GCN_STOP_AT_VECTORS (dispatch.h). Read once; checked only at the existing
+ * 4096-block device-service boundary, so normal runs pay one branch there. */
+static int s_stop_at_vectors = -1;
+static bool s_vectors_installed;
+
+bool gcn_dispatch_vectors_installed(void) { return s_vectors_installed; }
+
+static bool gcn_dispatch_syscall_vector(const CPUState* ctx) {
+    if (!ctx->ram || ctx->ram_size < 0xD00u) return false;
+    for (u32 offset = 0xC00u; offset < 0xD00u; offset += 4u) {
+        const u8* word = ctx->ram + offset;
+        if (word[0] == 0x4Cu && word[1] == 0x00u && word[2] == 0x00u && word[3] == 0x64u)
+            return true;
+    }
+    return false;
+}
+
 /* ===========================================================================
  * GCN_DISPATCH_TOPPC=1 (default off, own cached-getenv sentinel, same idiom
  * as GCN_DISPATCH_STATS/s_dstats above): a per-entry-PC invocation counter +
@@ -909,6 +926,16 @@ int gcn_dispatch_run(CPUState* ctx, u32 max_blocks) {
              * single atomic load of a static that never leaves 0). */
             if (gcn_host_window_quit_requested()) {
                 gcn_dispatch_flush_devices(ctx);
+                return 1;
+            }
+            if (s_stop_at_vectors < 0) {
+                const char* stop = getenv("GCN_STOP_AT_VECTORS");
+                s_stop_at_vectors = stop && *stop && *stop != '0';
+            }
+            if (s_stop_at_vectors && gcn_dispatch_syscall_vector(ctx)) {
+                s_vectors_installed = true;
+                fprintf(stdout, "gcn dispatch: stopped after the system-call vector "
+                                "was installed by GCN_STOP_AT_VECTORS (blocks=%u)\n", blocks);
                 return 1;
             }
         }
