@@ -1638,7 +1638,7 @@ extern "C" GCNLLR_EXPORT int gcnllr_native_gx_request_rollback(uint32_t abi) {
 #if GCNLLR_RETAIL_PIPELINE
     // Before start only: the EFB and raster depth attachments are created
     // with copy usage for this renderer session onwards.
-    if(abi!=GCNLLR_NATIVE_GX_ROLLBACK_ABI || initialized)return 0;
+    if(abi!=GCNLLR_NATIVE_GX_ROLLBACK_ABI || initialized || retained_host)return 0;
     gcnllr_gx_rollback_copies=true;
     return 1;
 #else
