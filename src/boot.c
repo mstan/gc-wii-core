@@ -31,6 +31,8 @@
  *                      unbounded and parks on stop instead of exiting.
  *   GCN_MEM_DUMP       ';'-separated "<addr>:<len>:<path>" MEM1 dump specs,
  *                      taken after the run stops.
+ *   GCN_STOP_AT_VECTORS  "1" ends the run once the firmware has installed its
+ *                      system-call vector (reset-boot capture completion).
  *   GCN_SRAM_FILE      host-file backing for the EXI SRAM+RTC state (ROADMAP
  *                      M3 persistence). If the file exists and is exactly
  *                      GCN_EXI_PERSIST_FILE_SIZE bytes (0x44 — the real GC
@@ -882,6 +884,7 @@ int main(int argc, char** argv) {
     const char* reason =
         gcn_host_window_quit_requested() ? "host window closed"
         : gcn_debug_server_quit_requested() ? "debug client requested shutdown"
+        : gcn_dispatch_vectors_installed() ? "system-call vector installed (GCN_STOP_AT_VECTORS)"
         : still_live ? "block budget reached (still live — likely busy-waiting on unmodeled HW)"
         : cpu.exception ? "PPC exception raised"
         : "PC has no recompiled function / host call (fell off the image)";

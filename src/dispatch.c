@@ -230,6 +230,26 @@ const u8* gcn_dispatch_bs1_snapshot(u32* len_out) {
     return s_bs1_snap;
 }
 
+/* GCN_STOP_AT_VECTORS (dispatch.h). Read once; checked only at the existing
+ * 4096-block device-service boundary, so normal runs pay one branch there. */
+static int s_stop_at_vectors = -1;
+static bool s_vectors_installed;
+
+bool gcn_dispatch_vectors_installed(void) { return s_vectors_installed; }
+
+static bool gcn_dispatch_syscall_vector(const CPUState* ctx) {
+    /* The SDK's system-call vector replaces the generic exception handler
+     * that __OSExceptionInit first copied to 0xC00, after every other vector
+     * is installed: mfspr r9,HID0; ori r10,r9,8; mtspr HID0,r10; isync; sync;
+     * mtspr HID0,r9; rfi. The generic handler also ends in rfi, so the whole
+     * sequence is required. */
+    static const u8 handler[28] = {
+        0x7D,0x30,0xFA,0xA6, 0x61,0x2A,0x00,0x08, 0x7D,0x50,0xFB,0xA6, 0x4C,0x00,0x01,0x2C,
+        0x7C,0x00,0x04,0xAC, 0x7D,0x30,0xFB,0xA6, 0x4C,0x00,0x00,0x64};
+    return ctx->ram && ctx->ram_size >= 0xC00u + sizeof handler &&
+           memcmp(ctx->ram + 0xC00u, handler, sizeof handler) == 0;
+}
+
 /* ===========================================================================
  * GCN_DISPATCH_TOPPC=1 (default off, own cached-getenv sentinel, same idiom
  * as GCN_DISPATCH_STATS/s_dstats above): a per-entry-PC invocation counter +
@@ -909,6 +929,16 @@ int gcn_dispatch_run(CPUState* ctx, u32 max_blocks) {
              * single atomic load of a static that never leaves 0). */
             if (gcn_host_window_quit_requested()) {
                 gcn_dispatch_flush_devices(ctx);
+                return 1;
+            }
+            if (s_stop_at_vectors < 0) {
+                const char* stop = getenv("GCN_STOP_AT_VECTORS");
+                s_stop_at_vectors = stop && *stop && *stop != '0';
+            }
+            if (s_stop_at_vectors && gcn_dispatch_syscall_vector(ctx)) {
+                s_vectors_installed = true;
+                fprintf(stdout, "gcn dispatch: stopped after the system-call vector "
+                                "was installed by GCN_STOP_AT_VECTORS (blocks=%u)\n", blocks);
                 return 1;
             }
         }
