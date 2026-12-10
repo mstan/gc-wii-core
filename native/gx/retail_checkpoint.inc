@@ -10,6 +10,7 @@ struct MachineRetailCheckpoint {
     decltype(machine_projection) projection;
     decltype(machine_overlay) overlay;
     float split,shift,scale,anchor_x,anchor_y;
+    float ui_scale_x,ui_scale_y,ui_anchor_x,ui_anchor_y;
     bool viewport_valid,projection_valid;
 };
 
@@ -24,6 +25,8 @@ extern "C" void* gcnllr_aurora_retail_capture() {
     checkpoint->split=machine_overlay_split_x;checkpoint->shift=machine_overlay_shift_x;
     checkpoint->scale=machine_view_scale;checkpoint->anchor_x=machine_view_anchor_x;
     checkpoint->anchor_y=machine_view_anchor_y;
+    checkpoint->ui_scale_x=machine_ui_scale_x;checkpoint->ui_scale_y=machine_ui_scale_y;
+    checkpoint->ui_anchor_x=machine_ui_anchor_x;checkpoint->ui_anchor_y=machine_ui_anchor_y;
     checkpoint->viewport_valid=machine_viewport_valid;checkpoint->projection_valid=machine_projection_valid;
     return checkpoint.release();
 }
@@ -40,6 +43,8 @@ extern "C" void gcnllr_aurora_retail_restore(const void* data) {
     machine_projection=checkpoint.projection;machine_overlay=checkpoint.overlay;
     machine_overlay_split_x=checkpoint.split;machine_overlay_shift_x=checkpoint.shift;
     machine_view_scale=checkpoint.scale;machine_view_anchor_x=checkpoint.anchor_x;machine_view_anchor_y=checkpoint.anchor_y;
+    machine_ui_scale_x=checkpoint.ui_scale_x;machine_ui_scale_y=checkpoint.ui_scale_y;
+    machine_ui_anchor_x=checkpoint.ui_anchor_x;machine_ui_anchor_y=checkpoint.ui_anchor_y;
     machine_viewport_valid=checkpoint.viewport_valid;machine_projection_valid=checkpoint.projection_valid;
     machine_raster_dirty=true;
 }
