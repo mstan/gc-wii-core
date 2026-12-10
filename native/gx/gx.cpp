@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include <gcnllr/native_resolution.h>
 #include <gc_wii/exclusive_file.h>
+#include <cmath>
 static uint32_t internal_scale=1;
 #include "gcnllr/native_gx.h"
 #include "gamecube_input.hpp"
@@ -52,6 +53,7 @@ extern "C" void gcnllr_aurora_retail_reset();
 extern "C" void gcnllr_aurora_retail_overlay(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,float);
 extern "C" void gcnllr_aurora_retail_overlay_split(float,float);
 extern "C" void gcnllr_aurora_retail_view_framing(float,float,float);
+extern "C" void gcnllr_aurora_retail_ui_transform(float,float,float,float);
 #else
 #include <gxruntime/aurora_recomp/retail_gx_frontend.hpp>
 #include <gxruntime/gxcore/gxcore.hpp>
@@ -1713,6 +1715,18 @@ extern "C" GCNLLR_EXPORT int gcnllr_native_gx_view_framing(float scale,float anc
 #else
     (void)scale;(void)anchor_x;(void)anchor_y;
     return 0;
+#endif
+}
+
+extern "C" GCNLLR_EXPORT int gcnllr_native_gx_ui_transform(float sx,float sy,float ax,float ay) {
+#if GCNLLR_RETAIL_PIPELINE
+    if(!std::isfinite(sx) || !std::isfinite(sy) || !std::isfinite(ax) || !std::isfinite(ay) || sx<=0.f || sy<=0.f ||
+       !retail_active || !frontend || !flush_commands())return 0;
+    flush_geometry();
+    gcnllr_aurora_retail_ui_transform(sx,sy,ax,ay);
+    return 1;
+#else
+    (void)sx;(void)sy;(void)ax;(void)ay;return 0;
 #endif
 }
 
