@@ -1,5 +1,11 @@
 # gc-wii-core
 
+`gc_wii/di_read_timing.h` exposes the maintained optical read-delay and read-ahead
+policy to native disc consumers. Callers own its guest clock, buffer state and
+completion scheduling; the helper performs no host I/O or waits. The reference
+DI device uses the same implementation and retains its existing register/state
+layout.
+
 The optional `gcnllr_native_gx_ui_transform(sx,sy,ax,ay)` entry scales GUI
 projection and clipping about an anchor in whole-EFB coordinates after viewport
 mapping. Identity is the default. It is independent of legacy uniform viewport
