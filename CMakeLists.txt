@@ -105,6 +105,7 @@ add_library(gcn_runtime_core STATIC
   src/native_code.c
   src/dsp_regs.c
   src/audio_dma.c
+  src/di_read_timing.c
   src/title_module_none.c
   src/overlay_none.c
   src/rings.c
