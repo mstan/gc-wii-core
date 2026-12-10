@@ -11,6 +11,10 @@ projection and clipping about an anchor in whole-EFB coordinates after viewport
 mapping. Identity is the default. It is independent of legacy uniform viewport
 framing, and its state participates in same-process renderer checkpoints.
 
+`GCNLLR_DISPLAY_FILL_WINDOW` selects adaptive presentation independently of a
+guest-memory aspect publication address. Existing consumers using
+`GCNLLR_DISPLAY_PIXEL_ASPECT` retain their framing behavior.
+
 The native-first CPU fallback uses the instruction semantics in
 `powerpc-recomp-core/include/powerpc/interpreter.inc`. Consumers must supply a
 PowerPC core containing that interface through `GC_WII_POWERPC_CORE_DIR`.

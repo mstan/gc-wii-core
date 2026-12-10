@@ -1027,7 +1027,8 @@ int start(const GcnllrNativeGxConfig* input) {
         }
         SDL_SetMainReady();
         SDL_SetHint("GCNLLR_RENDER_HIDDEN",input->hidden ? "1" : "0");
-        SDL_SetHint("GCNLLR_GX_FILL_WINDOW",std::getenv("GCNLLR_DISPLAY_PIXEL_ASPECT") ? "1" : "0");
+        SDL_SetHint("GCNLLR_GX_FILL_WINDOW",
+            std::getenv("GCNLLR_DISPLAY_FILL_WINDOW") || std::getenv("GCNLLR_DISPLAY_PIXEL_ASPECT") ? "1" : "0");
         uint32_t present_width=0,present_height=0;
         if (const char* fixed=std::getenv("GCNLLR_DISPLAY_ASPECT")) {
             const std::string_view ratio(fixed);
