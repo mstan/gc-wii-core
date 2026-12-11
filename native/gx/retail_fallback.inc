@@ -5,12 +5,17 @@
 static gxruntime::gxcore::GxCoreState machine_fallback_state;
 static gxruntime::gxcore::CachedVertexAttrs machine_fallback_cached;
 static bool machine_fallback_state_ready{};
+// TEV/konst colour words last replayed into machine_fallback_state (BP
+// 0xE0-0xE7, TEV bank then konst bank); invalid until the first replay.
+static std::array<u32,16> machine_fallback_colors{};
+static bool machine_fallback_colors_valid{};
 static void machine_fallback_bp(u32 reg,u32 value) {
   if(machine_fallback_state_ready)
     machine_fallback_state.apply({gxruntime::aurora_recomp::RenderStateKind::BpReg,reg,value});
 }
 static void machine_reset_fallback() {
   machine_fallback_state_ready=false;
+  machine_fallback_colors_valid=false;
   machine_fallback_state.reset();
   machine_fallback_cached={};
 }
@@ -130,21 +135,31 @@ static bool machine_general_prepare(const PipelineConfig& config, GXPrimitive pr
     // clear it while retaining GX state; snapshot that actual owner once.
     for(u32 reg=0;reg<256;++reg)state.apply({ar::RenderStateKind::BpReg,reg,bp[reg]});
     machine_fallback_state_ready=true;
+    // The snapshot wrote one bank's last value per aliased address.
+    machine_fallback_colors_valid=false;
   }
   // TEV colors and konst colors alias BP addresses. Snapshot both live banks,
   // rather than mistaking the last write at an address for both values.
-  auto colors = [&](const auto& bank, u32 type) {
+  std::array<u32,16> color_words{};
+  auto colors = [&](const auto& bank, u32 type, u32 first) {
     for (u32 reg = 0; reg < 4; ++reg) {
       const auto* value = reinterpret_cast<const float*>(&bank[reg]);
       auto component = [&](u32 i) { return u32(std::lround(value[i] * 255.f)) & 2047u; };
-      state.apply({ar::RenderStateKind::BpReg, 0xe0u + reg * 2u,
-                   type | component(0) | (component(3) << 12)});
-      state.apply({ar::RenderStateKind::BpReg, 0xe1u + reg * 2u,
-                   type | component(2) | (component(1) << 12)});
+      color_words[first + reg * 2u] = type | component(0) | (component(3) << 12);
+      color_words[first + reg * 2u + 1u] = type | component(2) | (component(1) << 12);
     }
   };
-  colors(g_gxState.colorRegs, 0);
-  colors(g_gxState.kcolors, 1u << 23);
+  colors(g_gxState.colorRegs, 0, 0);
+  colors(g_gxState.kcolors, 1u << 23, 8);
+  // Replay only on a change. The two banks alternate at each address, so an
+  // unconditional replay bumps the state version on every draw and its
+  // derived-state cache (keyed on that version) would never hit.
+  if (!machine_fallback_colors_valid || color_words != machine_fallback_colors) {
+    for (u32 i = 0; i < 16; ++i)
+      state.apply({ar::RenderStateKind::BpReg, 0xe0u + (i & 7u), color_words[i]});
+    machine_fallback_colors = color_words;
+    machine_fallback_colors_valid = true;
+  }
   state.apply({ar::RenderStateKind::CpVcd, 0, machine_cp[0x50]});
   state.apply({ar::RenderStateKind::CpVcd, 1, machine_cp[0x60]});
   for (u32 group = 0; group < 3; ++group)
