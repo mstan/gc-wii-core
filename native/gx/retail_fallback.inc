@@ -182,7 +182,14 @@ static bool machine_general_draw(const PipelineConfig& config, GXPrimitive primi
   }
   std::memcpy(pixel.key, &plan.pipeline.shader, sizeof(plan.pipeline.shader));
   pixel.extra[0] = 1; // Preserve the retail texmap numbers, including single-map draws.
-  const auto groups = build_bind_groups(info);
+  auto general_info = info;
+  // The general module declares all eight texture slots even for an untextured
+  // material. The retail helper normally omits that group when none are used;
+  // keep a complete group here so the general pipeline never sees an unbound
+  // required slot. Unused slots are supplied by its existing empty texture.
+  if (!general_info.sampledTextures.any() && !general_info.sampledIndTextures.any())
+    general_info.sampledTextures.set(0);
+  const auto groups = build_bind_groups(general_info);
   gfx::push_draw_command(gfx::gxcore::DrawData{
       .pipeline = pipeline,
       .vertRange = gfx::push_verts_strided(reinterpret_cast<const u8*>(plan.vertices.data()), vertex_bytes, gxc::kVertexStrideBytes),
