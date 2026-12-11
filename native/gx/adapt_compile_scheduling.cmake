@@ -93,11 +93,13 @@ gcnllr_draw_packet_replace(_gcnllr_pipeline [=[    for (size_t i = 0; i < thread
   [=[    const bool reserved=threads>1;
     for(size_t i=0;i<threads-(reserved?1:0);++i)g_pipelineThreads.emplace_back(pipeline_worker,false);
     if(reserved)g_pipelineThreads.emplace_back(pipeline_worker,true);]=])
+# Any throw before preparation completes (a failed compile, allocation) joins
+# the started workers and resets the cache rather than leaking them.
 gcnllr_draw_packet_replace(_gcnllr_pipeline "  g_pipelineThreadEnd = false;"
-  "  g_pipelineThreadEnd = false;\n  g_pipelinePreparation=true;g_pipelineCompileFailed=false;g_devicePruneRequested=false;")
+  "  g_pipelineThreadEnd = false;\n  g_pipelinePreparation=true;g_pipelineCompileFailed=false;g_devicePruneRequested=false;\n  struct PreparationGuard {\n    bool armed=true;\n    ~PreparationGuard(){if(armed){g_pipelinePreparation=false;try{shutdown_pipeline_cache();}catch(...){}}}\n  } preparationGuard;")
 gcnllr_draw_packet_replace(_gcnllr_pipeline "  g_pipelineQueue.clear();"
   "  g_pipelineQueue.clear();g_urgentPipelineQueue.clear();")
 gcnllr_draw_packet_replace(_gcnllr_pipeline "  if (loadedCount) {\n    const auto elapsed"
-  "  g_pipelinePreparation=false;\n  if(g_pipelineCompileFailed){shutdown_pipeline_cache();throw std::runtime_error(\"Graphics preparation failed\");}\n  if (loadedCount) {\n    const auto elapsed")
+  "  if(g_pipelineCompileFailed)throw std::runtime_error(\"Graphics preparation failed\");\n  g_pipelinePreparation=false;\n  preparationGuard.armed=false;\n  if (loadedCount) {\n    const auto elapsed")
 gcnllr_draw_packet_replace(_gcnllr_pipeline "if (g_pendingPipelines.empty()) break;"
   "if (g_pendingPipelines.empty() || g_pipelineCompileFailed || g_pipelineThreadEnd) break;")
