@@ -32,14 +32,14 @@ static bool machine_general_draw(const PipelineConfig& config, GXPrimitive primi
   namespace ar = gxruntime::aurora_recomp;
   namespace gxc = gxruntime::gxcore;
   if (!machine_fallback_vertices || !machine_fallback_vertex_bytes)
-    return false;
+    return gcnllr::hitch::refuse(GCN_FALLBACK_NO_SCOPE);
   // The borrowed general shader currently lacks these operations. A prepared
   // exact pipeline still serves them; unknown ones block instead of changing
   // depth or losing their first frame.
   const auto& bp = g_gxState.bpRegCache;
-  if ((bp[0xf5] & 3u) ||
-      (g_gxState.zCompLocBeforeTex && bool(g_gxState.alphaCompare)))
-    return false;
+  if(bp[0xf5]&3u)return gcnllr::hitch::refuse(GCN_FALLBACK_Z_TEXTURE);
+  if(g_gxState.zCompLocBeforeTex && bool(g_gxState.alphaCompare))
+    return gcnllr::hitch::refuse(GCN_FALLBACK_EARLY_DEPTH);
 
   gxc::GxCoreState state;
   for (u32 reg = 0; reg < 256; ++reg)
@@ -155,8 +155,8 @@ static bool machine_general_draw(const PipelineConfig& config, GXPrimitive primi
     if (mapping.attrType < GX_INDEX8)
       continue;
     const auto& array = g_gxState.arrays[attr];
-    if (array.le || !array.data)
-      return false;
+    if(array.le)return gcnllr::hitch::refuse(GCN_FALLBACK_ARRAY_ENDIAN);
+    if(!array.data)return gcnllr::hitch::refuse(GCN_FALLBACK_ARRAY_MISSING);
     auto& input = draw.arrays[draw.array_input_count++];
     input.attr = attr - GX_VA_POS;
     input.stride = mapping.stride;
@@ -171,10 +171,11 @@ static bool machine_general_draw(const PipelineConfig& config, GXPrimitive primi
   static thread_local gxc::DrawPlan plan;
   gxc::GapCounters gaps;
   state.build_draw_plan_into(draw, gaps, nullptr, plan);
-  if (!plan.ok || plan.indices.empty() || plan.constants_unresolved || gaps.unsupported_texgen)
-    return false;
+  if(!plan.ok || plan.indices.empty())return gcnllr::hitch::refuse(GCN_FALLBACK_PLAN);
+  if(plan.constants_unresolved)return gcnllr::hitch::refuse(GCN_FALLBACK_CONSTANTS);
+  if(gaps.unsupported_texgen)return gcnllr::hitch::refuse(GCN_FALLBACK_TEXGEN);
   if (!machine_fallback_indices || machine_fallback_index_bytes % sizeof(u16))
-    return false;
+    return gcnllr::hitch::refuse(GCN_FALLBACK_INDICES);
   plan.indices.resize(machine_fallback_index_bytes / sizeof(u16));
   std::memcpy(plan.indices.data(), machine_fallback_indices, machine_fallback_index_bytes);
   // Use the authoritative retail projection after all camera/UI/raster
@@ -183,13 +184,13 @@ static bool machine_general_draw(const PipelineConfig& config, GXPrimitive primi
   auto general = retail_general_config(config);
   // The draw planner also diagnoses depth forms absent from the general shader.
   if (plan.pipeline.shader.ztex_op || gfx::gxcore::needs_early_depth_emulation(plan.pipeline))
-    return false;
+    return gcnllr::hitch::refuse(GCN_FALLBACK_DEPTH_FORM);
   const auto pipeline = gfx::gxcore::resident_pipeline_ref(general);
   const auto vertex_bytes = plan.vertices.size() * sizeof(float);
   const auto index_bytes = plan.indices.size() * sizeof(u16);
   if (!gfx::staging_has_capacity(vertex_bytes, index_bytes,
                                  sizeof(plan.constants), sizeof(gxc::UberPixelConstants)))
-    return false;
+    return gcnllr::hitch::refuse(GCN_FALLBACK_CAPACITY);
   gxc::UberPixelConstants pixel{};
   pixel.psc = plan.pixel_constants;
   for (u32 i = 0; i < MaxTextures; ++i) {
@@ -217,6 +218,7 @@ static bool machine_general_draw(const PipelineConfig& config, GXPrimitive primi
       .tev = true,
   });
   gfx::note_ubershader_draw();
+  gcnllr::hitch::count(GCN_HITCH_FALLBACK_DRAW);
   static bool reported = false;
   if (!reported) { Log.info("General shader fallback active"); reported = true; }
   return true;

@@ -7,6 +7,7 @@ extern "C" bool gcnllr_gx_rollback_copies;
 #include "efb_geometry.hpp"
 #include "webgpu/gpu_prof.hpp"
 #include "present_trace.hpp"
+#include "hitch_sink.hpp"
 #if GCNLLR_GPU_OWNED_TEXTURES
 #include "owned_texture.hpp"
 #include "texture_encode.hpp"
@@ -1021,6 +1022,7 @@ gfx::AsyncReadback queue_display_readback(const EncodedImageHandle& image) {
 }
 #endif
 CopiedImage materialize_display_copy(const EncodedImageHandle& image,uint32_t offset,uint32_t size) {
+    gcnllr::hitch::Span hitch(GCN_HITCH_MATERIALIZE);
     submit_copies();
     if(!image || (!image->buffer
 #if GCNLLR_GPU_OWNED_DISPLAY
@@ -1321,7 +1323,9 @@ static bool queue_scanout_packet(
     aurora::imgui::new_frame(aurora::window::get_window_size());
     // Aurora's bounded frame packets provide backpressure. Real CPU/PE reads,
     // screenshot observations and shutdown still wait for their required data.
+    const auto slot_begin=gcnllr::hitch::now();
     const bool ready=gfx::begin_frame(true);
+    gcnllr::hitch::emit(GCN_HITCH_FRAME_SLOT,0,0,slot_begin,gcnllr::hitch::now(),scanout_frames);
     present_trace::mark(present_trace::Lane::source,present_trace::Event::frame_slot_ready,scanout_frames);
     return ready;
 }

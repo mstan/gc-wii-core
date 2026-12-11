@@ -27,6 +27,10 @@ static constexpr std::array<RecipeAbi, 4> recipe_abis() {
   }};
 }
 
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+#error Portable recipe metadata currently describes the little-endian renderer ABI
+#endif
+
 static bool compatible_recipe(int type, int version, int size, const void* bytes) {
   constexpr auto abis = recipe_abis();
   if (type < 0 || size < 4 || static_cast<size_t>(type) >= abis.size() || !bytes)
