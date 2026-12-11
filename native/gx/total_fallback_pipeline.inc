@@ -88,7 +88,7 @@ static wgpu::RenderPipeline create_total_pipeline(const PipelineConfig& config) 
   ds.depthWriteEnabled=key.depth_test && key.depth_update && !emulate;
   ds.depthCompare=emulate ? wgpu::CompareFunction::Equal : key.depth_test ?
       to_compare(static_cast<gxc::CompareMode>(key.depth_func)) : wgpu::CompareFunction::Always;
-  ds.depthBias=static_cast<int32_t>(std::round(bias));
+  ds.depthBias=gcnllr::round_away_from_zero<int32_t>(bias);
   ds.depthBiasSlopeScale=-std::bit_cast<float>(config.polygonOffsetScaleBits);
   ds.depthBiasClamp=webgpu::g_hasCoreFeatures ? std::bit_cast<float>(config.polygonOffsetClampBits) : 0.f;
   wgpu::BlendState blend{};

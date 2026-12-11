@@ -194,7 +194,8 @@ std::string generate_total_fallback_wgsl(bool dual_source, bool writes_depth, bo
 
 
 def draw(text, root):
-    text = '#include "' + (root / 'total_fallback.hpp').as_posix() + '"\n#include <bit>\n#include <cmath>\n' + text
+    text = ('#include "' + (root / 'total_fallback.hpp').as_posix() + '"\n#include "' +
+            (root / 'depth_bias.hpp').as_posix() + '"\n#include <bit>\n#include <cmath>\n' + text)
     text = once(text, 'wgpu::RenderPipeline create_pipeline(const PipelineConfig& config) {',
                 '#include "' + (root / 'total_fallback_pipeline.inc').as_posix() + '''"
 wgpu::RenderPipeline create_pipeline(const PipelineConfig& config) {

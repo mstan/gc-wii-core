@@ -288,6 +288,10 @@ if(GCNLLR_RENDER_PIPELINE STREQUAL "retail" AND GCNLLR_GPU_FRAME_PACKETS)
   include("${CMAKE_CURRENT_LIST_DIR}/retail_draw_packet.cmake")
 endif()
 file(READ "${GXRUNTIME_DIR}/graphics/aurora/lib/gx/gx.cpp" _gcnllr_gx)
+# One polygon-offset rounding rule for the specialized and general builders.
+string(PREPEND _gcnllr_gx "#include \"${CMAKE_CURRENT_LIST_DIR}/depth_bias.hpp\"\n")
+gcnllr_draw_packet_replace(_gcnllr_gx ".depthBias = round_away_from_zero<int32_t>(depthBias),"
+  ".depthBias = gcnllr::round_away_from_zero<int32_t>(depthBias),")
 if(_gcnllr_draw_packet_header)
   gcnllr_draw_packet_replace(_gcnllr_gx "#include \"pipeline.hpp\""
     "#include \"${_gcnllr_draw_packet_header}\"")
