@@ -3,7 +3,10 @@
 #include "gfx/common.hpp"
 #include "gfx/pipeline_cache.hpp"
 #include "hitch_sink.hpp"
-#include "gxcore_draw.hpp"
+#ifndef GCNLLR_GXCORE_DRAW_HEADER
+#error The retail fallback requires its configured GXCore draw header
+#endif
+#include GCNLLR_GXCORE_DRAW_HEADER
 namespace aurora::gfx::gxcore {
 struct PipelineConfig;
 }

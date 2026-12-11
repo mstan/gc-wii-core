@@ -12,7 +12,9 @@ if(GCNLLR_RENDER_PIPELINE STREQUAL "retail" AND GCNLLR_GPU_FRAME_PACKETS)
   # native callers. No donor source or header is patched in place.
   foreach(_kind IN ITEMS header core uber draw)
     if(_kind STREQUAL "header")
-      set(_input "${GXRUNTIME_DIR}/graphics/aurora/lib/gfx/gxcore_draw.hpp")
+      # adapt_resident_draw already added the native draw/geometry contract.
+      # Extend that header rather than replacing it with the raw donor shape.
+      set(_input "${_total_dir}/gxcore_draw.hpp")
       set(_output "${_total_dir}/gxcore_draw.hpp")
     elseif(_kind STREQUAL "core")
       set(_input "${_gcnllr_core_path}")
@@ -38,4 +40,19 @@ if(GCNLLR_RENDER_PIPELINE STREQUAL "retail" AND GCNLLR_GPU_FRAME_PACKETS)
   list(APPEND _total_sources "${_total_dir}/total_gxcore_uber.cpp")
   set_property(TARGET gxruntime_gxcore PROPERTY SOURCES "${_total_sources}")
   target_include_directories(aurora_gx BEFORE PRIVATE "${_total_dir}")
+  target_compile_definitions(aurora_gx PRIVATE
+    "GCNLLR_GXCORE_DRAW_HEADER=\"${_total_dir}/gxcore_draw.hpp\"")
+  # Source-specific include directories precede target include directories.
+  # Keep the donor directories needed by these relocated units, but make the
+  # one adapted GXCore declaration authoritative even in included API headers.
+  foreach(_source IN ITEMS "${_gcnllr_draw_path}" "${_gcnllr_pipeline_path}" "${_gcnllr_common_path}")
+    get_source_file_property(_total_includes "${_source}" TARGET_DIRECTORY aurora_gx INCLUDE_DIRECTORIES)
+    if(NOT _total_includes OR _total_includes STREQUAL "NOTFOUND")
+      set(_total_includes)
+    endif()
+    list(PREPEND _total_includes "${_total_dir}")
+    list(REMOVE_DUPLICATES _total_includes)
+    set_property(SOURCE "${_source}" TARGET_DIRECTORY aurora_gx
+      PROPERTY INCLUDE_DIRECTORIES "${_total_includes}")
+  endforeach()
 endif()

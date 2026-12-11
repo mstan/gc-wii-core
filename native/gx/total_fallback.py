@@ -11,6 +11,10 @@ def once(text, old, new):
 
 
 def header(text, root):
+    for required in ('const ResidentGeometry* resident = nullptr;',
+                     'PipelineRef resident_pipeline_ref(const PipelineConfig& config);'):
+        if text.count(required) != 1:
+            raise ValueError('Total fallback requires the composed resident draw header: ' + required)
     text = once(text, 'constexpr uint32_t GXCorePipelineConfigVersion = 13;',
                 'constexpr uint32_t GXCorePipelineConfigVersion = 14;')
     text = once(text, '  bool tev = false;', '  bool totalFallback = false;\n  bool tev = false;')
