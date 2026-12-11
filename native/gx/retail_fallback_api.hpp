@@ -3,6 +3,7 @@
 #include "gfx/common.hpp"
 #include "gfx/pipeline_cache.hpp"
 #include "hitch_sink.hpp"
+#include <vector>
 #ifndef GCNLLR_GXCORE_DRAW_HEADER
 #error The retail fallback requires its configured GXCore draw header
 #endif
@@ -12,9 +13,17 @@ struct PipelineConfig;
 }
 namespace aurora::gx {
 struct PipelineConfig;
+// Draws switch between the general and the specialized pipeline per draw,
+// mid-frame, so both must render the same picture. The specialized generator
+// (shader.cpp) treats every draw as late-Z (alpha-test discard, no early-depth
+// prepass) and writes no Z-texture depth. Keep the general path's early-Z and
+// Z-texture emulation compiled but off; flip this to true only in the same
+// change that teaches the specialized generator zCompLocBeforeTex and
+// Z-textures (planned with the next recipe config ABI bump, W4).
+inline constexpr bool retail_general_depth_emulation = false;
 bool retail_general_supported(const PipelineConfig& config);
 uint32_t retail_general_reason(const PipelineConfig& config);
 gfx::gxcore::PipelineConfig retail_general_config(const PipelineConfig& config);
-std::array<gfx::gxcore::PipelineConfig, 4> retail_general_preparation_variants(const PipelineConfig& config);
+std::vector<gfx::gxcore::PipelineConfig> retail_general_preparation_variants(const PipelineConfig& config);
 gfx::PipelineRef retail_pipeline_ref(const PipelineConfig& config, bool fallback);
 }

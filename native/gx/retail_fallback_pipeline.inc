@@ -58,12 +58,18 @@ gfx::gxcore::PipelineConfig retail_general_config(const PipelineConfig& config) 
   return general;
 }
 
-std::array<gfx::gxcore::PipelineConfig,4> retail_general_preparation_variants(const PipelineConfig& config) {
+// Only variants a draw can request. Early-Z (with its depth-only prepass) and
+// Z-texture variants exist only while the depth emulation is enabled.
+std::vector<gfx::gxcore::PipelineConfig> retail_general_preparation_variants(const PipelineConfig& config) {
   auto plain=retail_general_config(config);
-  auto early=plain;early.key.early_depth_test=1;
-  auto depth=plain;depth.depthOnly=3;depth.key.shader.use_dst_alpha=0;
-  auto ztex=plain;ztex.key.shader.ztex_op=1;
-  return {plain,early,depth,ztex};
+  if constexpr (!retail_general_depth_emulation) {
+    return {plain};
+  } else {
+    auto early=plain;early.key.early_depth_test=1;
+    auto depth=plain;depth.depthOnly=3;depth.key.shader.use_dst_alpha=0;
+    auto ztex=plain;ztex.key.shader.ztex_op=1;
+    return {plain,early,depth,ztex};
+  }
 }
 
 gfx::PipelineRef retail_pipeline_ref(const PipelineConfig& config, bool fallback) {

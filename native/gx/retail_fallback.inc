@@ -95,7 +95,9 @@ static bool machine_general_draw(const PipelineConfig& config, GXPrimitive primi
   if (!machine_fallback_vertices || !machine_fallback_vertex_bytes)
     return gcnllr::hitch::refuse(GCN_FALLBACK_NO_SCOPE);
   const auto& bp = g_gxState.bpRegCache;
-  const u32 ztex_op=(bp[0xf5]>>2u)&3u;
+  // Without retail_general_depth_emulation the general path has the
+  // specialized semantics: no Z-texture depth and no early-Z prepass.
+  const u32 ztex_op=retail_general_depth_emulation ? (bp[0xf5]>>2u)&3u : 0u;
   const u32 ztex_type=bp[0xf5]&3u;
   if(ztex_op==3u || (ztex_op && ztex_type==3u))return gcnllr::hitch::refuse(GCN_FALLBACK_Z_TEXTURE);
   auto info=input_info;
@@ -263,7 +265,7 @@ static bool machine_general_draw(const PipelineConfig& config, GXPrimitive primi
   // transforms, rather than rebuilding a second camera from six parameters.
   std::memcpy(plan.constants.projection, &g_gxState.proj, 64);
   auto general = retail_general_config(config);
-  const bool early=gfx::gxcore::needs_early_depth_emulation(plan.pipeline);
+  const bool early=retail_general_depth_emulation && gfx::gxcore::needs_early_depth_emulation(plan.pipeline);
   // A depth-only prepass followed by Equal preserves inclusive/Equal/Always
   // tests. Strict tests need a per-sample success mask: Equal alone would
   // also colour samples that failed because the old depth was identical.
