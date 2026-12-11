@@ -325,13 +325,13 @@ extern "C" bool gcnllr_aurora_geometry_epoch(const void*,uint32_t,uint32_t*,uint
 #endif
   if (canFallback && (checkGeneral || !gfx::pipeline_ready(pipeline))) {
     if (machine_fallback_prepare) machine_fallback_prepare();
-    bool drawn=false,failed=false;
-    machine_draw_shared_overlay([&] {
-      if(machine_general_draw(config,prim,fmt,vtxCount,info,arraySizes))drawn=true;
-      else failed=true;
-    });
-    if(!failed)return;
-    if(drawn)throw std::runtime_error("General overlay draw failed after a submitted view");
+    // Plan once and reserve staging for every overlay tile/segment first: the
+    // general path draws all of them or none, never a partial draw.
+    if (machine_general_prepare(config,prim,fmt,vtxCount,info,arraySizes,machine_overlay_draws())) {
+      machine_draw_shared_overlay([] { machine_general_submit(); });
+      gcnllr::hitch::count(GCN_HITCH_FALLBACK_DRAW);
+      return;
+    }
     // Material forms unsupported by the general path retain their exact first draw.
     (void)retail_pipeline_ref(config, false);
   }

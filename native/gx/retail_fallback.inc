@@ -87,9 +87,23 @@ static void machine_update_fallback_cached(const PipelineConfig& config,u16 coun
   }
 }
 
-static bool machine_general_draw(const PipelineConfig& config, GXPrimitive primitive,
-                                 GXVtxFmt format, u16 count, const ShaderInfo& input_info,
-                                 const std::array<u32, GX_VA_MAX_ATTR>& sizes) {
+// One general draw, planned once and pushed once per overlay tile/segment.
+// Only the projection differs between those copies.
+struct MachineGeneralDraw {
+  gcnllr::fallback::VertexConstants constants{};
+  gxruntime::gxcore::UberPixelConstants pixel{};
+  gfx::PipelineRef pipeline{},depth_pipeline{};
+  gfx::BindGroupRef textures{};
+  size_t vertex_bytes{},index_bytes{};
+};
+static thread_local gxruntime::gxcore::DrawPlan machine_general_plan;
+static thread_local MachineGeneralDraw machine_general;
+
+// Plans the draw and reserves staging for all of its `copies`, or refuses
+// (with its reason) before anything is pushed. Nothing here is per-tile.
+static bool machine_general_prepare(const PipelineConfig& config, GXPrimitive primitive,
+                                    GXVtxFmt format, u16 count, const ShaderInfo& input_info,
+                                    const std::array<u32, GX_VA_MAX_ATTR>& sizes, u32 copies) {
   namespace ar = gxruntime::aurora_recomp;
   namespace gxc = gxruntime::gxcore;
   if (!machine_fallback_vertices || !machine_fallback_vertex_bytes)
@@ -238,7 +252,7 @@ static bool machine_general_draw(const PipelineConfig& config, GXPrimitive primi
     input.index_size = mapping.attrType == GX_INDEX8 ? 1 : 2;
   }
 
-  static thread_local gxc::DrawPlan plan;
+  auto& plan = machine_general_plan;
   gxc::GapCounters gaps;
   {
     gcnllr::fallback::VertexMode mode;
@@ -261,9 +275,6 @@ static bool machine_general_draw(const PipelineConfig& config, GXPrimitive primi
   if(!config.shaderConfig.lineMode)
     for(auto index:plan.indices)
       if(index>=count)return gcnllr::hitch::refuse(GCN_FALLBACK_INDICES);
-  // Use the authoritative retail projection after all camera/UI/raster
-  // transforms, rather than rebuilding a second camera from six parameters.
-  std::memcpy(plan.constants.projection, &g_gxState.proj, 64);
   auto general = retail_general_config(config);
   const bool early=retail_general_depth_emulation && gfx::gxcore::needs_early_depth_emulation(plan.pipeline);
   // A depth-only prepass followed by Equal preserves inclusive/Equal/Always
@@ -289,7 +300,9 @@ static bool machine_general_draw(const PipelineConfig& config, GXPrimitive primi
       if(info.sampledTexCoords[i])consumed|=g_gxState.tcgs[i].src==(channel ? GX_TG_COLOR1 : GX_TG_COLOR0);
     if(!consumed)shader.chan_captured_mask&=~(1u<<channel);
   }
-  gcnllr::fallback::VertexConstants constants{};
+  auto& constants=machine_general.constants;
+  constants={};
+  // The projection is written per copy by machine_general_submit.
   constants.base=plan.constants;
   for(u32 i=0;i<g_gxState.numTexGens;++i) {
     const auto& tg=g_gxState.tcgs[i];
@@ -337,21 +350,31 @@ static bool machine_general_draw(const PipelineConfig& config, GXPrimitive primi
     }
     plan.vertices.swap(expanded);plan.indices.swap(indices);
   }
-  const auto pipeline=gfx::gxcore::resident_pipeline_ref(general);
-  gfx::PipelineRef depth_pipeline{};
+  machine_general.pipeline=gfx::gxcore::resident_pipeline_ref(general);
+  machine_general.depth_pipeline={};
   if(early) {
     auto depth=general;depth.depthOnly=3;depth.key.early_depth_test=0;
     depth.key.shader.use_dst_alpha=depth.key.shader.ztex_op=0;
-    depth_pipeline=gfx::gxcore::resident_pipeline_ref(depth);
+    machine_general.depth_pipeline=gfx::gxcore::resident_pipeline_ref(depth);
   }
   const auto vertex_bytes = plan.vertices.size() * sizeof(float);
   const auto index_bytes = plan.indices.size() * sizeof(u16);
-  if (!gfx::staging_has_capacity(vertex_bytes, index_bytes,
-                                 sizeof(constants), sizeof(gxc::UberPixelConstants))) {
-    if(!gfx::segment_frame() || !gfx::staging_has_capacity(vertex_bytes,index_bytes,sizeof(constants),sizeof(gxc::UberPixelConstants)))
-      return gcnllr::hitch::refuse(GCN_FALLBACK_CAPACITY);
-  }
-  gxc::UberPixelConstants pixel{};
+  machine_general.vertex_bytes=vertex_bytes;machine_general.index_bytes=index_bytes;
+  // Every overlay tile/segment pushes its own copy. Reserve all of them before
+  // the first, so a draw is drawn completely by this path or not at all.
+  const auto fits=[&] {
+    if(copies<=1u)
+      return gfx::staging_has_capacity(vertex_bytes,index_bytes,sizeof(constants),sizeof(gxc::UberPixelConstants));
+    // Upper bound: each push may pad to the vertex stride, the index alignment
+    // and twice to the (at most 256-byte) uniform offset alignment.
+    return gfx::staging_has_capacity(size_t(copies)*(vertex_bytes+gcnllr::fallback::vertex_bytes),
+        size_t(copies)*(index_bytes+4u),
+        size_t(copies)*(sizeof(constants)+sizeof(gxc::UberPixelConstants)+512u));
+  };
+  if(!fits() && (!gfx::segment_frame() || !fits()))
+    return gcnllr::hitch::refuse(GCN_FALLBACK_CAPACITY);
+  auto& pixel=machine_general.pixel;
+  pixel={};
   pixel.psc = plan.pixel_constants;
   for (u32 i = 0; i < MaxTextures; ++i) {
     pixel.psc.texdims[i][0] = g_gxState.loadedTextures[i].width();
@@ -370,22 +393,31 @@ static bool machine_general_draw(const PipelineConfig& config, GXPrimitive primi
   // required slot. Unused slots are supplied by its existing empty texture.
   if (!general_info.sampledTextures.any() && !general_info.sampledIndTextures.any())
     general_info.sampledTextures.set(0);
-  const auto groups = build_bind_groups(general_info);
+  machine_general.textures = build_bind_groups(general_info).textureBindGroup;
+  return true;
+}
+
+// Pushes one copy of the prepared draw with the current projection. Staging
+// for every copy was reserved by machine_general_prepare.
+static void machine_general_submit() {
+  const auto& plan = machine_general_plan;
+  auto& prepared = machine_general;
+  // Use the authoritative retail projection after all camera/UI/raster
+  // transforms, rather than rebuilding a second camera from six parameters.
+  std::memcpy(prepared.constants.base.projection, &g_gxState.proj, 64);
   gfx::push_draw_command(gfx::gxcore::DrawData{
-      .pipeline = pipeline,
-      .depthPipeline=depth_pipeline,
-      .vertRange = gfx::push_verts_strided(reinterpret_cast<const u8*>(plan.vertices.data()), vertex_bytes, gcnllr::fallback::vertex_bytes),
-      .idxRange = gfx::push_indices(reinterpret_cast<const u8*>(plan.indices.data()), index_bytes, 4),
-      .uniformRange = gfx::push_uniform(reinterpret_cast<const u8*>(&constants), sizeof(constants)),
-      .pixelUniformRange = gfx::push_uniform(reinterpret_cast<const u8*>(&pixel), sizeof(pixel)),
+      .pipeline = prepared.pipeline,
+      .depthPipeline=prepared.depth_pipeline,
+      .vertRange = gfx::push_verts_strided(reinterpret_cast<const u8*>(plan.vertices.data()), prepared.vertex_bytes, gcnllr::fallback::vertex_bytes),
+      .idxRange = gfx::push_indices(reinterpret_cast<const u8*>(plan.indices.data()), prepared.index_bytes, 4),
+      .uniformRange = gfx::push_uniform(reinterpret_cast<const u8*>(&prepared.constants), sizeof(prepared.constants)),
+      .pixelUniformRange = gfx::push_uniform(reinterpret_cast<const u8*>(&prepared.pixel), sizeof(prepared.pixel)),
       .indexCount = u32(plan.indices.size()),
-      .textureBindGroup = groups.textureBindGroup,
+      .textureBindGroup = prepared.textures,
       .totalFallback = true,
       .tev = true,
   });
   gfx::note_ubershader_draw();
-  gcnllr::hitch::count(GCN_HITCH_FALLBACK_DRAW);
   static bool reported = false;
   if (!reported) { Log.info("General shader fallback active"); reported = true; }
-  return true;
 }

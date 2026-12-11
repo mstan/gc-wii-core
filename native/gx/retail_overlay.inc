@@ -16,6 +16,16 @@ extern "C" void gcnllr_aurora_retail_overlay_split(float split,float shift) {
     machine_overlay_shift_x=shift;
 }
 
+// Upper bound of the draw() calls machine_draw_shared_overlay makes for one
+// draw, so a caller can reserve every copy before submitting the first.
+[[maybe_unused]] static u32 machine_overlay_draws() {
+    if(!machine_overlay.tiles)return 1;
+    u32 tiles=0;
+    for(u32 tile=0;tile<machine_overlay.columns*machine_overlay.rows;++tile)
+        if(machine_overlay.tiles&(1u<<tile))++tiles;
+    return machine_overlay_shift_x!=0.f ? tiles*2u : tiles;
+}
+
 template<class Draw>
 static void machine_draw_shared_overlay(const Draw& draw) {
     if(!machine_overlay.tiles) {
