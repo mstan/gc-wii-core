@@ -25,5 +25,15 @@ bool retail_general_supported(const PipelineConfig& config);
 uint32_t retail_general_reason(const PipelineConfig& config);
 gfx::gxcore::PipelineConfig retail_general_config(const PipelineConfig& config);
 std::vector<gfx::gxcore::PipelineConfig> retail_general_preparation_variants(const PipelineConfig& config);
-gfx::PipelineRef retail_pipeline_ref(const PipelineConfig& config, bool fallback);
+// False for an enum/index no renderer can use (recipe rows are skipped).
+bool retail_config_valid(const PipelineConfig& config);
+// Mirrors the specialized builder's hard failures: false means only the
+// general path can draw this valid config.
+bool retail_specialized_supported(const PipelineConfig& config);
+// `specialized` receives whether a specialized pipeline may be requested for
+// the config (invalid configs report true: they keep the blocking path). A
+// general-only config with `fallback` set returns an empty ref and queues
+// nothing; the caller must draw it on the general path.
+gfx::PipelineRef retail_pipeline_ref(const PipelineConfig& config, bool fallback,
+                                     bool* specialized = nullptr);
 }

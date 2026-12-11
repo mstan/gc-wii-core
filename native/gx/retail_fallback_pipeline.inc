@@ -21,6 +21,190 @@ bool retail_general_supported(const PipelineConfig& config) {
   return retail_general_reason(config)==GCN_FALLBACK_READY;
 }
 
+namespace {
+enum class RecipeSupport { Invalid, GeneralOnly, Specialized };
+
+bool recipe_tev_op(const TevOp& op) {
+  const u32 code = op.op;
+  return (code <= GX_TEV_SUB || (code >= GX_TEV_COMP_R8_GT && code <= GX_TEV_COMP_RGB8_EQ)) &&
+         u32(op.bias) < GX_MAX_TEVBIAS && u32(op.scale) < GX_MAX_TEVSCALE && u32(op.outReg) < GX_MAX_TEVREG;
+}
+
+// Mirrors every input the specialized builder rejects by aborting: switch
+// defaults (DEFAULT_FATAL/FATAL/Log.fatal) and CHECKs in gx.cpp build_pipeline,
+// shader.cpp and shader_info.cpp, plus the std::bitset indices
+// build_shader_info sets (an out-of-range index throws inside a noexcept
+// function). Fields are checked under the same conditions the builder reads
+// them. Invalid: an enum or index no renderer can use. GeneralOnly: a valid
+// config the specialized builder cannot create. Not mirrored: the uniform-size
+// limit in build_shader_info; every draw already runs build_shader_info before
+// a pipeline is requested.
+RecipeSupport retail_recipe_support(const PipelineConfig& config) {
+  const auto& shader = config.shaderConfig;
+  if (u32(config.cullMode) > GX_CULL_ALL || u32(config.blendMode) >= GX_MAX_BLENDMODE)
+    return RecipeSupport::Invalid;
+  if (config.depthCompare && u32(config.depthFunc) > GX_ALWAYS)
+    return RecipeSupport::Invalid;
+  if (config.blendMode == GX_BM_BLEND &&
+      (u32(config.blendFacSrc) > GX_BL_INVDSTALPHA || u32(config.blendFacDst) > GX_BL_INVDSTALPHA))
+    return RecipeSupport::Invalid;
+  if (config.blendMode == GX_BM_LOGIC && u32(config.blendOp) > GX_LO_SET)
+    return RecipeSupport::Invalid;
+  if (shader.tevStageCount > MaxTevStages || shader.numIndStages > MaxIndStages)
+    return RecipeSupport::Invalid;
+  switch (shader.fogType) {
+  case GX_FOG_NONE:
+  case GX_FOG_PERSP_LIN:
+  case GX_FOG_PERSP_EXP:
+  case GX_FOG_PERSP_EXP2:
+  case GX_FOG_PERSP_REVEXP:
+  case GX_FOG_PERSP_REVEXP2:
+  case GX_FOG_ORTHO_LIN:
+  case GX_FOG_ORTHO_EXP:
+  case GX_FOG_ORTHO_EXP2:
+  case GX_FOG_ORTHO_REVEXP:
+  case GX_FOG_ORTHO_REVEXP2:
+    break;
+  default:
+    return RecipeSupport::Invalid;
+  }
+  if (shader.alphaCompare && (u32(shader.alphaCompare.comp0) > GX_ALWAYS ||
+                              u32(shader.alphaCompare.comp1) > GX_ALWAYS ||
+                              u32(shader.alphaCompare.op) >= GX_MAX_ALPHAOP))
+    return RecipeSupport::Invalid;
+  for (u32 attr = GX_VA_PNMTXIDX; attr <= GX_VA_TEX7; ++attr)
+    if (shader.attrs[attr].attrType > GX_INDEX16)
+      return RecipeSupport::Invalid;
+  // fetch_attr: the position is always loaded. NRM/CLR/TEX loads depend on
+  // lighting and texgen use and are not mirrored here.
+  const auto& position = shader.attrs[GX_VA_POS];
+  if (position.attrType != GX_NONE && position.compType > GX_RGBA8)
+    return RecipeSupport::Invalid;
+  // A config without stages still reads stage 0's output registers.
+  if (shader.tevStageCount == 0 && (u32(shader.tevStages[0].colorOp.outReg) >= GX_MAX_TEVREG ||
+                                    u32(shader.tevStages[0].alphaOp.outReg) >= GX_MAX_TEVREG))
+    return RecipeSupport::Invalid;
+  std::bitset<MaxTexCoord> sampled;
+  for (u32 i = 0; i < shader.tevStageCount; ++i) {
+    const auto& stage = shader.tevStages[i];
+    const std::array<u32, 4> colorArgs{u32(stage.colorPass.a), u32(stage.colorPass.b), u32(stage.colorPass.c),
+                                       u32(stage.colorPass.d)};
+    const std::array<u32, 4> alphaArgs{u32(stage.alphaPass.a), u32(stage.alphaPass.b), u32(stage.alphaPass.c),
+                                       u32(stage.alphaPass.d)};
+    bool konstColor = false, konstAlpha = false, texture = false, raster = false;
+    for (const u32 arg : colorArgs) {
+      if (arg > GX_CC_ZERO)
+        return RecipeSupport::Invalid;
+      konstColor |= arg == GX_CC_KONST;
+      texture |= arg == GX_CC_TEXC || arg == GX_CC_TEXA;
+      raster |= arg == GX_CC_RASC || arg == GX_CC_RASA;
+    }
+    for (const u32 arg : alphaArgs) {
+      if (arg > GX_CA_ZERO)
+        return RecipeSupport::Invalid;
+      konstAlpha |= arg == GX_CA_KONST;
+      texture |= arg == GX_CA_TEXA;
+      raster |= arg == GX_CA_RASA;
+    }
+    if (!recipe_tev_op(stage.colorOp) || !recipe_tev_op(stage.alphaOp) ||
+        u32(stage.tevSwapRas) >= MaxTevSwap || u32(stage.tevSwapTex) >= MaxTevSwap)
+      return RecipeSupport::Invalid;
+    const u32 kc = stage.kcSel, ka = stage.kaSel;
+    if (konstColor && !(kc <= GX_TEV_KCSEL_1_8 || (kc >= GX_TEV_KCSEL_K0 && kc <= GX_TEV_KCSEL_K3_A)))
+      return RecipeSupport::Invalid;
+    if (konstAlpha && !(ka <= GX_TEV_KASEL_1_8 || (ka >= GX_TEV_KASEL_K0_R && ka <= GX_TEV_KASEL_K3_A)))
+      return RecipeSupport::Invalid;
+    const u32 map = stage.texMapId, coord = stage.texCoordId, channel = stage.channelId;
+    if (texture && map != GX_TEXMAP_NULL) {
+      if (map >= MaxTextures || coord >= MaxTexCoord)
+        return RecipeSupport::Invalid;
+      sampled.set(coord);
+    }
+    const bool bump = channel == GX_ALPHA_BUMP || channel == GX_ALPHA_BUMPN;
+    const bool indirect = stage.indTexStage < shader.numIndStages;
+    if (raster) {
+      if (bump) {
+        if (indirect && stage.indTexAlphaSel != GX_ITBA_OFF &&
+            (u32(stage.indTexAlphaSel) > GX_ITBA_U || u32(stage.indTexFormat) > GX_ITF_3))
+          return RecipeSupport::Invalid;
+      } else if (channel != GX_COLOR_ZERO && channel != GX_COLOR_NULL && channel > GX_COLOR1A1) {
+        return RecipeSupport::Invalid;
+      }
+    }
+    const bool matrix = stage.indTexMtxId != GX_ITM_OFF;
+    const bool wraps = stage.indTexWrapS != GX_ITW_OFF || stage.indTexWrapT != GX_ITW_OFF;
+    const bool tevCoord = matrix || wraps || stage.indTexAddPrev;
+    if (indirect) {
+      if (tevCoord && coord != GX_TEXCOORD_NULL) {
+        if (coord >= MaxTexCoord)
+          return RecipeSupport::Invalid;
+        sampled.set(coord);
+      }
+      if (tevCoord && map != GX_TEXMAP_NULL && (matrix || stage.indTexAddPrev) && map >= MaxTextures)
+        return RecipeSupport::Invalid;
+      if (matrix || bump) {
+        const auto& ind = shader.indStages[stage.indTexStage];
+        if (u32(ind.texMapId) >= MaxTextures || u32(ind.texCoordId) >= MaxTexCoord ||
+            u32(ind.scaleS) > GX_ITS_256 || u32(ind.scaleT) > GX_ITS_256)
+          return RecipeSupport::Invalid;
+        sampled.set(ind.texCoordId);
+      }
+    }
+    if (tevCoord) {
+      if (matrix && indirect && u32(stage.indTexFormat) > GX_ITF_3)
+        return RecipeSupport::Invalid;
+      if (wraps && coord != GX_TEXCOORD_NULL && map != GX_TEXMAP_NULL &&
+          (u32(stage.indTexWrapS) > GX_ITW_0 || u32(stage.indTexWrapT) > GX_ITW_0))
+        return RecipeSupport::Invalid;
+    }
+  }
+  // Emboss texgens add their source coordinate, in build_shader_info's order.
+  for (u32 i = 0; i < MaxTexCoord; ++i) {
+    const auto& tcg = shader.tcgs[i];
+    if (!sampled.test(i) || tcg.type < GX_TG_BUMP0 || tcg.type > GX_TG_BUMP7)
+      continue;
+    if (tcg.embossSrc >= MaxTexCoord)
+      return RecipeSupport::Invalid;
+    sampled.set(tcg.embossSrc);
+  }
+  bool specialized = true, normals = false;
+  for (u32 i = 0; i < MaxTexCoord; ++i) {
+    if (!sampled.test(i))
+      continue;
+    const auto& tcg = shader.tcgs[i];
+    const u32 type = tcg.type, source = tcg.src, post = tcg.postMtx;
+    if (type > GX_TG_SRTG || source > GX_MAX_TEXGENSRC)
+      return RecipeSupport::Invalid;
+    if (post != GX_PTIDENTITY && (post < GX_PTTEXMTX0 || post >= GX_PTTEXMTX0 + 3u * MaxPTTexMtx))
+      return RecipeSupport::Invalid;
+    const bool emboss = type >= GX_TG_BUMP0 && type <= GX_TG_BUMP7;
+    normals |= emboss || source == GX_TG_BINRM || source == GX_TG_TANGENT;
+    // shader.cpp: "unhandled tcg src" for texcoord and absent sources.
+    if (!emboss && source > GX_TG_TEX7 && source != GX_TG_COLOR0 && source != GX_TG_COLOR1)
+      specialized = false;
+  }
+  // attr_load_nbt_slice: binormal/tangent (and emboss) need NBT normals.
+  const auto& normal = shader.attrs[GX_VA_NRM];
+  if (normals && (normal.attrType == GX_NONE || normal.cnt != 9))
+    specialized = false;
+  // vtx_attr: an absent position is an unmapped attribute.
+  if (shader.attrs[GX_VA_POS].attrType == GX_NONE)
+    specialized = false;
+  // to_blend_state: only these logic ops have a blend mapping.
+  if (config.blendMode == GX_BM_LOGIC && config.blendOp != GX_LO_CLEAR && config.blendOp != GX_LO_COPY &&
+      config.blendOp != GX_LO_NOOP)
+    specialized = false;
+  return specialized ? RecipeSupport::Specialized : RecipeSupport::GeneralOnly;
+}
+} // namespace
+
+bool retail_config_valid(const PipelineConfig& config) {
+  return retail_recipe_support(config) != RecipeSupport::Invalid;
+}
+bool retail_specialized_supported(const PipelineConfig& config) {
+  return retail_recipe_support(config) == RecipeSupport::Specialized;
+}
+
 gfx::gxcore::PipelineConfig retail_general_config(const PipelineConfig& config) {
   gfx::gxcore::PipelineConfig general{};
   auto& key = general.key;
@@ -72,20 +256,36 @@ std::vector<gfx::gxcore::PipelineConfig> retail_general_preparation_variants(con
   }
 }
 
-gfx::PipelineRef retail_pipeline_ref(const PipelineConfig& config, bool fallback) {
+gfx::PipelineRef retail_pipeline_ref(const PipelineConfig& config, bool fallback, bool* specialized) {
   struct LastMaterial {
     PipelineConfig config{};
     gfx::PipelineRef pipeline{};
     uint32_t generation{};
-    bool valid{},ready{};
+    bool valid{},ready{},supported{};
   };
   static thread_local LastMaterial last;
   const auto generation=gfx::pipeline_cache_generation();
   if(last.valid && last.generation==generation &&
       std::memcmp(&last.config,&config,sizeof(config))==0) {
+    if(specialized)*specialized=last.supported;
     if(last.ready)return last.pipeline;
-    last.ready=gfx::pipeline_ready(last.pipeline);
-    if(last.ready || fallback)return last.pipeline;
+    if(!last.supported) {
+      // A general-only material never queues a specialized compile, which
+      // would abort; only the blocking path (fallback refused) requests it.
+      // Never ask pipeline_ready about the empty ref: with an empty queue it
+      // reports every ref ready.
+      if(fallback)return {};
+    } else {
+      last.ready=gfx::pipeline_ready(last.pipeline);
+      if(last.ready || fallback)return last.pipeline;
+    }
+  }
+  // Invalid configs keep today's path: no other path can draw them either.
+  const bool supported=retail_recipe_support(config)!=RecipeSupport::GeneralOnly;
+  if(specialized)*specialized=supported;
+  if(!supported && fallback) {
+    last={config,{},generation,true,false,false};
+    return {};
   }
   bool queued = false;
   const auto result=gfx::find_pipeline_impl(gfx::ShaderType::GX, config,
@@ -93,7 +293,7 @@ gfx::PipelineRef retail_pipeline_ref(const PipelineConfig& config, bool fallback
       fallback ? gfx::PipelinePriority::Normal : gfx::PipelinePriority::Blocking,
       std::nullopt, fallback ? &queued : nullptr);
   if(queued)gcnllr::hitch::count(GCN_HITCH_ASYNC_QUEUED);
-  last={config,result,generation,true,gfx::pipeline_ready(result)};
+  last={config,result,generation,true,gfx::pipeline_ready(result),supported};
   return result;
 }
 }

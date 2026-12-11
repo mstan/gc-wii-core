@@ -61,4 +61,37 @@ if(GCNLLR_RENDER_PIPELINE STREQUAL "retail" AND GCNLLR_GPU_FRAME_PACKETS)
       PipelinePriority::Background, 0u);]=])
   gcnllr_draw_packet_replace(_gcnllr_pipeline "${_old_initial}"
     "  prepare_common_general_states();")
+  # Never queue a recipe the specialized builder would abort on. Rows with an
+  # enum no renderer can use are dropped; general-only rows prepare only the
+  # general shader. Both are counted in one line per load.
+  gcnllr_draw_packet_replace(_gcnllr_pipeline
+    "  size_t acceptedRows = 0;\n  while ((ret = sqlite3_step(g_pipelineCacheLoadStmt)) == SQLITE_ROW) {"
+    "  size_t acceptedRows = 0;\n  [[maybe_unused]] size_t invalidRows = 0, generalOnlyRows = 0;\n  while ((ret = sqlite3_step(g_pipelineCacheLoadStmt)) == SQLITE_ROW) {")
+  gcnllr_draw_packet_replace(_gcnllr_pipeline
+    "    if (config.version != configVersion) {\n      continue;\n    }\n"
+    [=[    if (config.version != configVersion) {
+      continue;
+    }
+    if constexpr (std::is_same_v<PipelineConfig, gx::PipelineConfig>) {
+      if (!gx::retail_config_valid(config)) {
+        ++invalidRows;
+        continue;
+      }
+      if (!gx::retail_specialized_supported(config)) {
+        ++generalOnlyRows;
+        prepare_retail_general(config);
+        ++acceptedRows;
+        continue;
+      }
+    }
+]=])
+  gcnllr_draw_packet_replace(_gcnllr_pipeline
+    "  if (ret != SQLITE_DONE) {\n    Log.error(\"Failed to read pipeline cache rows: {}\""
+    [=[  if constexpr (std::is_same_v<PipelineConfig, gx::PipelineConfig>) {
+    if (invalidRows || generalOnlyRows)
+      Log.warn("Pipeline recipes: skipped {} invalid rows; {} rows prepared for the general shader only",
+               invalidRows, generalOnlyRows);
+  }
+  if (ret != SQLITE_DONE) {
+    Log.error("Failed to read pipeline cache rows: {}"]=])
 endif()

@@ -317,23 +317,27 @@ extern "C" bool gcnllr_aurora_geometry_epoch(const void*,uint32_t,uint32_t*,uint
       !(machine_fallback_vertices || machine_fallback_prepare))
     gcnllr::hitch::refusal = GCN_FALLBACK_NO_SCOPE;
   const bool canFallback = gcnllr::hitch::refusal == GCN_FALLBACK_READY;
-  const auto pipeline = retail_pipeline_ref(config, canFallback);
+  bool specialized = true;
+  auto pipeline = retail_pipeline_ref(config, canFallback, &specialized);
   bool checkGeneral = false;
 #if GCNLLR_SHADER_VALIDATION
   static const bool validateGeneral = std::getenv("GCNLLR_VALIDATE_GENERAL_SHADER") != nullptr;
   checkGeneral = validateGeneral;
 #endif
-  if (canFallback && (checkGeneral || !gfx::pipeline_ready(pipeline))) {
+  // A config the specialized builder cannot create stays on the general path.
+  if (canFallback && (checkGeneral || !specialized || !gfx::pipeline_ready(pipeline))) {
     if (machine_fallback_prepare) machine_fallback_prepare();
     // Plan once and reserve staging for every overlay tile/segment first: the
     // general path draws all of them or none, never a partial draw.
     if (machine_general_prepare(config,prim,fmt,vtxCount,info,arraySizes,machine_overlay_draws())) {
       machine_draw_shared_overlay([] { machine_general_submit(); });
-      gcnllr::hitch::count(GCN_HITCH_FALLBACK_DRAW);
+      gcnllr::hitch::count(GCN_HITCH_FALLBACK_DRAW,
+          specialized ? GCN_FALLBACK_READY : GCN_FALLBACK_SPECIALIZED_UNSUPPORTED);
       return;
     }
-    // Material forms unsupported by the general path retain their exact first draw.
-    (void)retail_pipeline_ref(config, false);
+    // Material forms unsupported by the general path retain their exact first
+    // draw. A general-only material had no specialized request: make it now.
+    pipeline = retail_pipeline_ref(config, false);
   }
   machine_update_fallback_cached(config,vtxCount);''')
         # Give direct non-batched lines/points and the host indexed extension
