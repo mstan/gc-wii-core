@@ -47,9 +47,9 @@ gcnllr_draw_packet_replace(_gcnllr_pipeline "static void pipeline_worker() {"
 gcnllr_draw_packet_replace(_gcnllr_pipeline "  while (g_hasPipelineThread || g_pipelinesPerFrame < BuildPipelinesPerFrame) {"
   "  while (g_hasPipelineThread || g_pipelinesPerFrame < BuildPipelinesPerFrame) {\n    gcnllr::compile_thread_priority(g_pipelinePreparation.load(),urgentOnly);")
 gcnllr_draw_packet_replace(_gcnllr_pipeline "g_pipelineQueueCv.wait(lock, [] { return next_pipeline_ready() || g_pipelineThreadEnd; });"
-  "g_pipelineQueueCv.wait(lock, [urgentOnly] { return next_pipeline_ready(urgentOnly) || g_pipelineThreadEnd; });")
+  "g_pipelineQueueCv.wait(lock, [urgentOnly] { return next_pipeline_ready(urgentOnly && !g_pipelinePreparation.load()) || g_pipelineThreadEnd; });")
 gcnllr_draw_packet_replace(_gcnllr_pipeline "pending = take_next_pipeline();"
-  "pending = take_next_pipeline(urgentOnly);")
+  "pending = take_next_pipeline(urgentOnly && !g_pipelinePreparation.load());")
 gcnllr_draw_packet_replace(_gcnllr_pipeline
   "    auto result = gcnllr::hitch::compile(pending.hitchType,pending.hitchPriority,pending.hash,pending.create);"
   [=[    wgpu::RenderPipeline result;
