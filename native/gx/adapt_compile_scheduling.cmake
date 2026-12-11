@@ -44,8 +44,14 @@ gcnllr_draw_packet_replace(_gcnllr_pipeline "    bool writeFailed = false;\n    
   "    if(g_devicePruneRequested.exchange(false))webgpu::cache_prune();\n    if(batch.empty())continue;\n    bool writeFailed = false;\n    {\n      sqlite::Transaction tx(g_pipelineCacheDb, Log, true);")
 gcnllr_draw_packet_replace(_gcnllr_pipeline "static void pipeline_worker() {"
   "static void pipeline_worker(bool urgentOnly=false) {")
-gcnllr_draw_packet_replace(_gcnllr_pipeline "  while (g_hasPipelineThread || g_pipelinesPerFrame < BuildPipelinesPerFrame) {"
-  "  while (g_hasPipelineThread || g_pipelinesPerFrame < BuildPipelinesPerFrame) {\n    gcnllr::compile_thread_priority(g_pipelinePreparation.load(),urgentOnly);")
+# Priority follows the item taken: a draw waiting on it, or preparation, runs
+# at normal priority; other work during play runs below normal.
+gcnllr_draw_packet_replace(_gcnllr_pipeline
+  "    const auto compileBegin = gcnllr::hitch::now();\n    const auto detail = pending.hitchType | (pending.hitchPriority << 8);"
+  "    gcnllr::compile_thread_priority(g_pipelinePreparation.load(),pending.hitchPriority>=2u);\n    const auto compileBegin = gcnllr::hitch::now();\n    const auto detail = pending.hitchType | (pending.hitchPriority << 8);")
+# A queued item must wake a worker whose predicate accepts it.
+gcnllr_draw_packet_replace(_gcnllr_pipeline "  if (notifyWorker) {\n    g_pipelineQueueCv.notify_one();\n  }"
+  "  if (notifyWorker) {\n    gcnllr::compile_queue::wake_workers(g_pipelineQueueCv);\n  }")
 gcnllr_draw_packet_replace(_gcnllr_pipeline "g_pipelineQueueCv.wait(lock, [] { return next_pipeline_ready() || g_pipelineThreadEnd; });"
   "g_pipelineQueueCv.wait(lock, [urgentOnly] { return next_pipeline_ready(urgentOnly && !g_pipelinePreparation.load()) || g_pipelineThreadEnd; });")
 gcnllr_draw_packet_replace(_gcnllr_pipeline "pending = take_next_pipeline();"

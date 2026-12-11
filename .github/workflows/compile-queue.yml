@@ -26,6 +26,6 @@ jobs:
         run: |
           sudo systemd-run --scope --quiet -p MemoryMax=4G -p MemorySwapMax=0 -p CPUQuota=200% bash -euc '
             ulimit -v 4194304
-            g++ -std=c++20 -O2 -UNDEBUG tests/test_compile_queue.cpp -o /tmp/gcnllr-compile-queue
+            g++ -std=c++20 -O2 -UNDEBUG -pthread tests/test_compile_queue.cpp -o /tmp/gcnllr-compile-queue
             /tmp/gcnllr-compile-queue
           '

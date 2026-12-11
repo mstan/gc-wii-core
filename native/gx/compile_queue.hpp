@@ -28,4 +28,9 @@ T* promote(std::deque<T>& urgent,std::deque<T>& normal,std::deque<T>& background
     urgent.emplace_front(std::move(*it));background.erase(it);
     urgent.front().hitchPriority=2;return &urgent.front();
 }
+// Workers share one condition variable but wait on different predicates: the
+// reserved worker accepts urgent work only. notify_one may wake just that
+// worker for a normal item; it sleeps again and the wake-up is lost.
+template<class ConditionVariable>
+void wake_workers(ConditionVariable& cv) noexcept {cv.notify_all();}
 }
