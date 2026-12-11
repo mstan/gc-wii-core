@@ -76,6 +76,22 @@ static bool machine_general_draw(const PipelineConfig& config, GXPrimitive primi
   draw.vertex_size = config.shaderConfig.vtxStride;
   draw.vertex_payload.assign(machine_fallback_vertices,
                              machine_fallback_vertices + machine_fallback_vertex_bytes);
+  // The borrowed planner gates texture sampling on resolved texture metadata.
+  // These textures are already resident in the retail GPU owner; retain their
+  // dimensions/format without decoding or uploading another copy of the image.
+  for (u32 i = 0; i < MaxTextures; ++i) {
+    if (!(info.sampledTextures[i] || info.sampledIndTextures[i]) || !g_gxState.textures[i])
+      continue;
+    const auto& loaded = g_gxState.loadedTextures[i];
+    auto& texture = draw.textures[i];
+    texture.valid = texture.resolved = true;
+    texture.slot = i;
+    texture.width = loaded.width();
+    texture.height = loaded.height();
+    texture.format = loaded.format();
+    if (!draw.texture.valid)
+      draw.texture = texture;
+  }
   draw.transform_flags = ar::kDrawTransformProjectionValid;
   draw.current_pn_matrix = g_gxState.currentPnMtx;
   draw.position_matrix_valid_mask = (1u << MaxPnMtx) - 1u;
