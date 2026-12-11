@@ -5,6 +5,7 @@
 // This uses the same GX Z24 conversion but waits for the requested GPU work,
 // rather than consuming an optional, wall-clock-throttled previous snapshot.
 #include "gpu_bridge.hpp"
+#include "hitch_sink.hpp"
 #include "gfx/common.hpp"
 #include "gfx/render_worker.hpp"
 #include "gx/gx.hpp"
@@ -88,7 +89,11 @@ static std::vector<uint32_t> read_depth_words(uint32_t& width,uint32_t& height,b
             });
         gpu::g_instance.WaitAny(future,5000000000ull);
     });
-    worker::synchronize();
+    {
+        // Readback detail 3: EFB depth.
+        gcnllr::hitch::Span wait(GCN_HITCH_READBACK,3);
+        worker::synchronize();
+    }
     if (result->pixels.size()!=size_t(width)*height) throw std::runtime_error("Ordered depth EFB read failed");
     return std::move(result->pixels);
 }
