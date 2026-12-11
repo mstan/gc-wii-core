@@ -3,6 +3,7 @@
 #include "gfx/common.hpp"
 #include "gfx/pipeline_cache.hpp"
 #include "hitch_sink.hpp"
+#include "gxcore_draw.hpp"
 namespace aurora::gfx::gxcore {
 struct PipelineConfig;
 }
@@ -11,5 +12,6 @@ struct PipelineConfig;
 bool retail_general_supported(const PipelineConfig& config);
 uint32_t retail_general_reason(const PipelineConfig& config);
 gfx::gxcore::PipelineConfig retail_general_config(const PipelineConfig& config);
+std::array<gfx::gxcore::PipelineConfig, 4> retail_general_preparation_variants(const PipelineConfig& config);
 gfx::PipelineRef retail_pipeline_ref(const PipelineConfig& config, bool fallback);
 }

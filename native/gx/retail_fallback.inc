@@ -2,11 +2,24 @@
 // Cold draws only: borrow the existing native vertex/material planner and
 // general shader. The retail command owner remains authoritative. Its live
 // GPU textures, mapped raster and frame packet remain the draw's owners.
+static gxruntime::gxcore::GxCoreState machine_fallback_state;
+static gxruntime::gxcore::CachedVertexAttrs machine_fallback_cached;
+static bool machine_fallback_state_ready{};
+static void machine_fallback_bp(u32 reg,u32 value) {
+  if(machine_fallback_state_ready)
+    machine_fallback_state.apply({gxruntime::aurora_recomp::RenderStateKind::BpReg,reg,value});
+}
+static void machine_reset_fallback() {
+  machine_fallback_state_ready=false;
+  machine_fallback_state.reset();
+  machine_fallback_cached={};
+}
 static const u8* machine_fallback_vertices{};
 static size_t machine_fallback_vertex_bytes{};
 static const u8* machine_fallback_indices{};
 static size_t machine_fallback_index_bytes{};
 static void (*machine_fallback_prepare)(){};
+static const u8* machine_fallback_last_vertex{};
 
 struct MachineFallbackScope {
   const u8* vertices = machine_fallback_vertices;
@@ -14,37 +27,94 @@ struct MachineFallbackScope {
   const u8* indices = machine_fallback_indices;
   size_t index_bytes = machine_fallback_index_bytes;
   void (*prepare)() = machine_fallback_prepare;
-  MachineFallbackScope(const u8* v, size_t vb, const u8* i, size_t ib, void (*p)() = nullptr) {
+  const u8* last_vertex=machine_fallback_last_vertex;
+  MachineFallbackScope(const u8* v, size_t vb, const u8* i, size_t ib, void (*p)() = nullptr,
+                       const u8* last=nullptr) {
     machine_fallback_vertices = v; machine_fallback_vertex_bytes = vb;
     machine_fallback_indices = i; machine_fallback_index_bytes = ib;
     machine_fallback_prepare = p;
+    machine_fallback_last_vertex=last;
   }
   ~MachineFallbackScope() {
     machine_fallback_vertices = vertices; machine_fallback_vertex_bytes = vertex_bytes;
     machine_fallback_indices = indices; machine_fallback_index_bytes = index_bytes;
     machine_fallback_prepare = prepare;
+    machine_fallback_last_vertex=last_vertex;
   }
 };
 
+// Keep the native decoder's last N/B/T values even when the specialized draw
+// is ready. Only the last vertex is needed; no complete CPU draw decode is
+// added to the normal rendering path. Missing normal uses the specialized
+// shader's explicit default; missing B/T retains the last decoded NBT bank.
+static void machine_update_fallback_cached(const PipelineConfig& config,u16 count) {
+  const auto& attr=config.shaderConfig.attrs[GX_VA_NRM];
+  if((!machine_fallback_vertices && !machine_fallback_last_vertex) || !count || attr.attrType==GX_NONE)return;
+  const u32 scalar=attr.compType==GX_F32 ? 4u : attr.compType==GX_S16 || attr.compType==GX_U16 ? 2u : 1u;
+  const auto* vertex=machine_fallback_last_vertex;
+  if(!vertex) {
+    if(size_t(count)*config.shaderConfig.vtxStride>machine_fallback_vertex_bytes)return;
+    vertex=machine_fallback_vertices+size_t(count-1)*config.shaderConfig.vtxStride;
+  }
+  for(u32 slice=0;slice<(attr.cnt==9 ? 3u : 1u);++slice) {
+    size_t offset=attr.offset;
+    const u8* source=vertex;
+    size_t available=config.shaderConfig.vtxStride;
+    bool little=false;
+    if(attr.attrType>=GX_INDEX8) {
+      const u32 width=attr.attrType==GX_INDEX8 ? 1u : 2u;
+      offset+=attr.nbt3 ? slice*width : 0;
+      if(offset+width>available)return;
+      const u32 index=width==1 ? source[offset] : (u32(source[offset])<<8)|source[offset+1];
+      const auto& array=g_gxState.arrays[GX_VA_NRM];
+      source=static_cast<const u8*>(array.data);available=array.size;little=array.le;
+      offset=size_t(index)*attr.stride+slice*3u*scalar;
+    } else offset+=slice*3u*scalar;
+    if(!source || offset+3u*scalar>available)return;
+    float* destination=slice==0 ? machine_fallback_cached.normal :
+        slice==1 ? machine_fallback_cached.binormal : machine_fallback_cached.tangent;
+    for(u32 c=0;c<3;++c) {
+      const auto* bytes=source+offset+c*scalar;
+      u32 word{};
+      for(u32 b=0;b<scalar;++b)word|=u32(bytes[b])<<(8u*(little ? b : scalar-1-b));
+      float value{};
+      if(attr.compType==GX_F32)std::memcpy(&value,&word,4);
+      else if(attr.compType==GX_S16)value=static_cast<int16_t>(word);
+      else if(attr.compType==GX_S8)value=static_cast<int8_t>(word);
+      else value=static_cast<float>(word);
+      destination[c]=attr.compType==GX_F32 ? value : std::ldexp(value,-int(attr.frac));
+    }
+  }
+}
+
 static bool machine_general_draw(const PipelineConfig& config, GXPrimitive primitive,
-                                 GXVtxFmt format, u16 count, const ShaderInfo& info,
+                                 GXVtxFmt format, u16 count, const ShaderInfo& input_info,
                                  const std::array<u32, GX_VA_MAX_ATTR>& sizes) {
   namespace ar = gxruntime::aurora_recomp;
   namespace gxc = gxruntime::gxcore;
   if (!machine_fallback_vertices || !machine_fallback_vertex_bytes)
     return gcnllr::hitch::refuse(GCN_FALLBACK_NO_SCOPE);
-  // The borrowed general shader currently lacks these operations. A prepared
-  // exact pipeline still serves them; unknown ones block instead of changing
-  // depth or losing their first frame.
   const auto& bp = g_gxState.bpRegCache;
-  if(bp[0xf5]&3u)return gcnllr::hitch::refuse(GCN_FALLBACK_Z_TEXTURE);
-  if(g_gxState.zCompLocBeforeTex && bool(g_gxState.alphaCompare))
-    return gcnllr::hitch::refuse(GCN_FALLBACK_EARLY_DEPTH);
-
-  gxc::GxCoreState state;
-  for (u32 reg = 0; reg < 256; ++reg)
-    if (machine_bp_valid[reg])
-      state.apply({ar::RenderStateKind::BpReg, reg, bp[reg]});
+  const u32 ztex_op=(bp[0xf5]>>2u)&3u;
+  const u32 ztex_type=bp[0xf5]&3u;
+  if(ztex_op==3u || (ztex_op && ztex_type==3u))return gcnllr::hitch::refuse(GCN_FALLBACK_Z_TEXTURE);
+  auto info=input_info;
+  // Z-texture reads the last stage's raw sample even when the combiner does
+  // not consume texture colour. Resolve that same retail resource explicitly.
+  if(ztex_op && config.shaderConfig.tevStageCount) {
+    const auto& stage=config.shaderConfig.tevStages[config.shaderConfig.tevStageCount-1u];
+    if(u32(stage.texMapId)<MaxTextures && u32(stage.texCoordId)<MaxTexCoord) {
+      info.sampledTextures.set(stage.texMapId);info.sampledTexCoords.set(stage.texCoordId);
+      resolve_sampled_textures(info);
+    }
+  }
+  auto& state=machine_fallback_state;
+  if(!machine_fallback_state_ready) {
+    // Validity is an ingress optimization, not the state owner. Reset can
+    // clear it while retaining GX state; snapshot that actual owner once.
+    for(u32 reg=0;reg<256;++reg)state.apply({ar::RenderStateKind::BpReg,reg,bp[reg]});
+    machine_fallback_state_ready=true;
+  }
   // TEV colors and konst colors alias BP addresses. Snapshot both live banks,
   // rather than mistaking the last write at an address for both values.
   auto colors = [&](const auto& bank, u32 type) {
@@ -143,10 +213,8 @@ static bool machine_general_draw(const PipelineConfig& config, GXPrimitive primi
         ((tg.src <= GX_TG_TANGENT ? 1u : 0u) << 2) | (type << 4) | (row << 7) |
         (tg.embossSrc << 12) | (type == 1 ? (tg.type - GX_TG_BUMP0) << 15 : 0);
     draw.xf_reg_mask |= 1ull << (0x28 + i);
-    if (tg.postMtx != GX_PTIDENTITY) {
-      draw.post_tex_mask |= 1u << i;
-      std::memcpy(draw.post_tex_rows[i], &g_gxState.ptTexMtxs[(tg.postMtx - GX_PTTEXMTX0) / 3], 48);
-    }
+    // Post matrices belong to the shader, after normalize. Do not let the
+    // legacy planner precompose them with a static texture matrix.
   }
   draw.xf_regs[0x27] = g_gxState.numTexGens;
   draw.xf_reg_mask |= 1ull << 0x27;
@@ -170,27 +238,117 @@ static bool machine_general_draw(const PipelineConfig& config, GXPrimitive primi
 
   static thread_local gxc::DrawPlan plan;
   gxc::GapCounters gaps;
-  state.build_draw_plan_into(draw, gaps, nullptr, plan);
+  {
+    gcnllr::fallback::VertexMode mode;
+    state.build_draw_plan_into(draw, gaps, &machine_fallback_cached, plan);
+  }
   if(!plan.ok || plan.indices.empty())return gcnllr::hitch::refuse(GCN_FALLBACK_PLAN);
   if(plan.constants_unresolved)return gcnllr::hitch::refuse(GCN_FALLBACK_CONSTANTS);
   if(gaps.unsupported_texgen)return gcnllr::hitch::refuse(GCN_FALLBACK_TEXGEN);
-  if (!machine_fallback_indices || machine_fallback_index_bytes % sizeof(u16))
+  if (machine_fallback_index_bytes % sizeof(u16))
     return gcnllr::hitch::refuse(GCN_FALLBACK_INDICES);
-  plan.indices.resize(machine_fallback_index_bytes / sizeof(u16));
-  std::memcpy(plan.indices.data(), machine_fallback_indices, machine_fallback_index_bytes);
+  if(config.shaderConfig.lineMode) {
+    // Expanded line/point indices are generated below from the real endpoints.
+  } else if(machine_fallback_indices) {
+    plan.indices.resize(machine_fallback_index_bytes / sizeof(u16));
+    std::memcpy(plan.indices.data(), machine_fallback_indices, machine_fallback_index_bytes);
+  } else if(primitive==GX_TRIANGLES) {
+    plan.indices.resize(count-count%3);
+    for(u32 i=0;i<plan.indices.size();++i)plan.indices[i]=static_cast<u16>(i);
+  } else return gcnllr::hitch::refuse(GCN_FALLBACK_INDICES);
+  if(!config.shaderConfig.lineMode)
+    for(auto index:plan.indices)
+      if(index>=count)return gcnllr::hitch::refuse(GCN_FALLBACK_INDICES);
   // Use the authoritative retail projection after all camera/UI/raster
   // transforms, rather than rebuilding a second camera from six parameters.
   std::memcpy(plan.constants.projection, &g_gxState.proj, 64);
   auto general = retail_general_config(config);
-  // The draw planner also diagnoses depth forms absent from the general shader.
-  if (plan.pipeline.shader.ztex_op || gfx::gxcore::needs_early_depth_emulation(plan.pipeline))
-    return gcnllr::hitch::refuse(GCN_FALLBACK_DEPTH_FORM);
-  const auto pipeline = gfx::gxcore::resident_pipeline_ref(general);
+  const bool early=gfx::gxcore::needs_early_depth_emulation(plan.pipeline);
+  // A depth-only prepass followed by Equal preserves inclusive/Equal/Always
+  // tests. Strict tests need a per-sample success mask: Equal alone would
+  // also colour samples that failed because the old depth was identical.
+  if(early && (config.depthFunc==GX_LESS || config.depthFunc==GX_GREATER || config.depthFunc==GX_NEQUAL))
+    return gcnllr::hitch::refuse(GCN_FALLBACK_EARLY_DEPTH);
+  general.key.early_depth_test=early;
+  auto& shader=plan.pipeline.shader;
+  // Late Z applies to testing as well as writes. The old planner only admitted
+  // depth-writing forms; the general module can express both. Early-Z uses
+  // the interpolated raster depth, as the hardware does before texturing.
+  shader.ztex_op=g_gxState.zCompLocBeforeTex ? 0u : ztex_op;
+  shader.ztex_type=ztex_type;
+  general.key.shader.ztex_op=shader.ztex_op ? 1u : 0u;
+  shader.use_dst_alpha=general.key.shader.use_dst_alpha;
+  shader.dst_alpha=static_cast<u8>(config.dstAlpha);
+  // Do not compute unconsumed lighting. In particular a lit COLOR1 with no
+  // normal is common and has no effect when neither TEV nor texgen reads it.
+  for(u32 channel=0;channel<2;++channel) {
+    bool consumed=info.sampledColorChannels[channel];
+    for(u32 i=0;i<g_gxState.numTexGens;++i)
+      if(info.sampledTexCoords[i])consumed|=g_gxState.tcgs[i].src==(channel ? GX_TG_COLOR1 : GX_TG_COLOR0);
+    if(!consumed)shader.chan_captured_mask&=~(1u<<channel);
+  }
+  gcnllr::fallback::VertexConstants constants{};
+  constants.base=plan.constants;
+  for(u32 i=0;i<g_gxState.numTexGens;++i) {
+    const auto& tg=g_gxState.tcgs[i];
+    shader.tex_gens[i].pad0=(tg.normalize ? 1u : 0u) | (tg.postMtx!=GX_PTIDENTITY ? 2u : 0u);
+    if(tg.postMtx!=GX_PTIDENTITY)
+      std::memcpy(constants.post_matrices+3u*i,&g_gxState.ptTexMtxs[(tg.postMtx-GX_PTTEXMTX0)/3],48);
+  }
+  const auto line_mode=config.shaderConfig.lineMode;
+  const auto texoff=line_mode==3 ? g_gxState.pointTexOffset : g_gxState.lineTexOffset;
+  constexpr float offsets[]={0.f,1.f/16.f,1.f/8.f,1.f/4.f,1.f/2.f,1.f};
+  constants.line[0]=float(line_mode==3 ? g_gxState.pointSize : g_gxState.lineWidth)/6.f;
+  constants.line[1]=offsets[std::min(u32(texoff),5u)];
+  constants.line[2]=g_gxState.renderViewport.width;constants.line[3]=g_gxState.renderViewport.height;
+  constants.viewport[0]=g_gxState.logicalViewport.width;constants.viewport[1]=g_gxState.logicalViewport.height;
+  if(line_mode) {
+    // Expand exactly the donor's per-instance four corners into triangle
+    // vertices. Corner bits share the unused high PNMTXIDX bits; lines also
+    // carry their partner position in the two extra UV attribute slots.
+    static thread_local std::vector<float> expanded;
+    static thread_local std::vector<u16> indices;
+    expanded.clear();indices.clear();
+    const u32 segments=line_mode==3 ? count : line_mode==1 ? count/2u : count ? count-1u : 0;
+    if(segments>UINT16_MAX/4u)return gcnllr::hitch::refuse(GCN_FALLBACK_CAPACITY);
+    for(u32 segment=0;segment<segments;++segment) {
+      const u32 a=line_mode==1 ? segment*2u : segment;
+      const u32 b=line_mode==3 ? a : a+1;
+      for(u32 corner=0;corner<4;++corner) {
+        const u32 source=corner>=2 ? b : a;
+        const u32 partner=corner>=2 ? a : b;
+        const auto* v=plan.vertices.data()+source*gcnllr::fallback::vertex_floats;
+        const auto* other=plan.vertices.data()+partner*gcnllr::fallback::vertex_floats;
+        const auto start=expanded.size();
+        expanded.insert(expanded.end(),v,v+gcnllr::fallback::vertex_floats);
+        auto* out=expanded.data()+start;
+        u32 pn;std::memcpy(&pn,out+gxc::kVertexPosMtxOffset/4,4);pn=(pn&63u)|(corner<<6u);
+        std::memcpy(out+gxc::kVertexPosMtxOffset/4,&pn,4);
+        if(line_mode!=3) {
+          std::memcpy(out+gxc::kVertexFloats,other,12);
+          std::memcpy(out+gxc::kVertexFloats+3,other+gxc::kVertexPosMtxOffset/4,4);
+        }
+      }
+      const u16 base=static_cast<u16>(segment*4);
+      constexpr u16 corners[]={0,1,3,3,2,0};
+      for(u16 i:corners)indices.push_back(base+i);
+    }
+    plan.vertices.swap(expanded);plan.indices.swap(indices);
+  }
+  const auto pipeline=gfx::gxcore::resident_pipeline_ref(general);
+  gfx::PipelineRef depth_pipeline{};
+  if(early) {
+    auto depth=general;depth.depthOnly=3;depth.key.early_depth_test=0;
+    depth.key.shader.use_dst_alpha=depth.key.shader.ztex_op=0;
+    depth_pipeline=gfx::gxcore::resident_pipeline_ref(depth);
+  }
   const auto vertex_bytes = plan.vertices.size() * sizeof(float);
   const auto index_bytes = plan.indices.size() * sizeof(u16);
   if (!gfx::staging_has_capacity(vertex_bytes, index_bytes,
-                                 sizeof(plan.constants), sizeof(gxc::UberPixelConstants)))
-    return gcnllr::hitch::refuse(GCN_FALLBACK_CAPACITY);
+                                 sizeof(constants), sizeof(gxc::UberPixelConstants))) {
+    if(!gfx::segment_frame() || !gfx::staging_has_capacity(vertex_bytes,index_bytes,sizeof(constants),sizeof(gxc::UberPixelConstants)))
+      return gcnllr::hitch::refuse(GCN_FALLBACK_CAPACITY);
+  }
   gxc::UberPixelConstants pixel{};
   pixel.psc = plan.pixel_constants;
   for (u32 i = 0; i < MaxTextures; ++i) {
@@ -199,6 +357,10 @@ static bool machine_general_draw(const PipelineConfig& config, GXPrimitive primi
   }
   std::memcpy(pixel.key, &plan.pipeline.shader, sizeof(plan.pipeline.shader));
   pixel.extra[0] = 1; // Preserve the retail texmap numbers, including single-map draws.
+  pixel.extra[1]=line_mode;
+  for(u32 i=0;i<MaxTexCoord;++i)
+    if(line_mode==3 ? g_gxState.texCoordScales[i].pointOffset : g_gxState.texCoordScales[i].lineOffset)
+      pixel.extra[2]|=1u<<i;
   auto general_info = info;
   // The general module declares all eight texture slots even for an untextured
   // material. The retail helper normally omits that group when none are used;
@@ -209,12 +371,14 @@ static bool machine_general_draw(const PipelineConfig& config, GXPrimitive primi
   const auto groups = build_bind_groups(general_info);
   gfx::push_draw_command(gfx::gxcore::DrawData{
       .pipeline = pipeline,
-      .vertRange = gfx::push_verts_strided(reinterpret_cast<const u8*>(plan.vertices.data()), vertex_bytes, gxc::kVertexStrideBytes),
+      .depthPipeline=depth_pipeline,
+      .vertRange = gfx::push_verts_strided(reinterpret_cast<const u8*>(plan.vertices.data()), vertex_bytes, gcnllr::fallback::vertex_bytes),
       .idxRange = gfx::push_indices(reinterpret_cast<const u8*>(plan.indices.data()), index_bytes, 4),
-      .uniformRange = gfx::push_uniform(reinterpret_cast<const u8*>(&plan.constants), sizeof(plan.constants)),
+      .uniformRange = gfx::push_uniform(reinterpret_cast<const u8*>(&constants), sizeof(constants)),
       .pixelUniformRange = gfx::push_uniform(reinterpret_cast<const u8*>(&pixel), sizeof(pixel)),
       .indexCount = u32(plan.indices.size()),
       .textureBindGroup = groups.textureBindGroup,
+      .totalFallback = true,
       .tev = true,
   });
   gfx::note_ubershader_draw();

@@ -194,13 +194,16 @@ static void machine_emit_surface_batch() {
     gcnllr_aurora_retail_draw();
     const auto vertices=persistent ? entry.vertices : gfx::push_verts(batch.vertices.data(),batch.vertices.size(),4);
     const auto indices=persistent ? entry.indices : gfx::push_indices(batch.indices.data(),batch.indices.size(),4);
+    const auto* last_surface=batch.surfaces.empty() ? nullptr : batch.surfaces.back();
+    const auto* last_vertex=last_surface ? last_surface->vertices.data()+
+        size_t(last_surface->count-1u)*last_surface->layout.stride() : nullptr;
     MachineFallbackScope fallback(batch.vertices.data(),batch.vertices.size(),batch.indices.data(),batch.indices.size(),+[] {
         if(!machine_batch.surfaces.empty())machine_flatten_surface_batch();
         machine_fallback_vertices=machine_batch.vertices.data();
         machine_fallback_vertex_bytes=machine_batch.vertices.size();
         machine_fallback_indices=machine_batch.indices.data();
         machine_fallback_index_bytes=machine_batch.indices.size();
-    });
+    },last_vertex);
     push_gx_draw(GX_TRIANGLES,batch.format,static_cast<u16>(batch.count),vertices,indices,
         indices.size/sizeof(u16),arrays);
     batch.surfaces.clear();
