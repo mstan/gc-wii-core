@@ -58,15 +58,9 @@ static void seed_pipeline_cache(const std::string& path, bool local);
 
 // The launcher holds the profile lock. SQLite reads committed rows, including
 // any WAL left after a crash; raw copying a database would lose those rows.
-// Import once for a new runtime ABI. Older stores are retained for downgrades.
+// Merge on each open, including new compatible learning from a runtime with
+// other recipe types/versions enabled. Older stores remain for downgrades.
 static void inherit_recipe_cache() {
-  bool inherited = false;
-  auto ret = sqlite::exec(g_pipelineCacheDb,
-      "CREATE TABLE IF NOT EXISTS gcnllr_recipe_migration(done INTEGER);"
-      "SELECT done FROM gcnllr_recipe_migration WHERE done=1;",
-      [&inherited](int, char**, char**) { inherited = true; });
-  if (ret != SQLITE_OK || inherited)
-    return;
   const auto root = recipe_cache_root();
   const auto current = recipe_cache_directory();
   std::error_code error;
@@ -91,6 +85,4 @@ static void inherit_recipe_cache() {
   }
   if (error)
     Log.warn("Could not read previous graphics recipe stores: {}", error.message());
-  if (!g_pipelineCacheBroken && !error)
-    sqlite::exec(g_pipelineCacheDb, "INSERT INTO gcnllr_recipe_migration VALUES (1);");
 }

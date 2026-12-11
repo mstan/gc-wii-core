@@ -25,6 +25,10 @@ gcnllr_draw_packet_replace(_gcnllr_pipeline
 gcnllr_draw_packet_replace(_gcnllr_pipeline
   "  seed_pipeline_cache();"
   "  inherit_recipe_cache();\n  if (!g_pipelineCacheBroken) seed_pipeline_cache(pipeline_cache_seed_path(), false);")
+# Importing an unchanged recipe must not rewrite its database page each launch.
+gcnllr_draw_packet_replace(_gcnllr_pipeline
+  "first_frame_used = MIN(pipeline_cache.first_frame_used, excluded.first_frame_used)\","
+  "first_frame_used = MIN(pipeline_cache.first_frame_used, excluded.first_frame_used) \"\n      \"WHERE pipeline_cache.first_frame_used > excluded.first_frame_used \"\n      \"OR pipeline_cache.config != excluded.config\",")
 
 # Known work is preparation, before the machine begins retiring fields. A seed
 # queued behind gameplay is not a first-use guarantee. Keep the synchronous
