@@ -29,6 +29,14 @@ template<class F> auto compile(uint32_t type,uint32_t priority,uint64_t key,F&& 
 inline bool refuse(uint32_t reason) noexcept {
     refusal=reason;refusal_counted=true;count(GCN_HITCH_REFUSAL,reason);return false;
 }
+// The refusal belongs to the draw that set it: a later pipeline wait on this
+// thread (another draw, a GXCore material) must not inherit its reason.
+struct RefusalScope {
+    RefusalScope() noexcept {refusal=GCN_FALLBACK_READY;refusal_counted=false;}
+    ~RefusalScope() {refusal=GCN_FALLBACK_READY;refusal_counted=false;}
+    RefusalScope(const RefusalScope&)=delete;
+    RefusalScope& operator=(const RefusalScope&)=delete;
+};
 struct Span {
     uint32_t cause,detail;uint64_t key,begin,present;
     explicit Span(uint32_t c,uint32_t d=0,uint64_t k=0,uint64_t p=0)

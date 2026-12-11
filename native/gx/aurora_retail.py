@@ -310,7 +310,7 @@ extern "C" bool gcnllr_aurora_geometry_epoch(const void*,uint32_t,uint32_t*,uint
         marker='static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Range vertRange,'
         where=text.index(marker)
         text=text[:where]+'#include "'+(root/'retail_fallback.inc').as_posix()+'"\n'+text[where:]
-        text=once(text, '  const auto pipeline = gfx::pipeline_ref(config);', '''  gcnllr::hitch::refusal_counted = false;
+        text=once(text, '  const auto pipeline = gfx::pipeline_ref(config);', '''  gcnllr::hitch::RefusalScope refusalScope;
   gcnllr::hitch::refusal = retail_general_reason(config);
   if(config.cullMode==GX_CULL_ALL || (config.depthCompare && config.depthFunc==GX_NEVER))return;
   if (gcnllr::hitch::refusal == GCN_FALLBACK_READY &&
