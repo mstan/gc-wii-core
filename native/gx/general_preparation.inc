@@ -8,10 +8,12 @@ static void prepare_retail_general(const gx::PipelineConfig& input) {
   for(auto general:gx::retail_general_preparation_variants(input)) {
     if(general.key.shader.use_dst_alpha && !webgpu::g_dualSourceBlendingSupported)continue;
     general.msaaSamples=std::max(1u,webgpu::g_graphicsConfig.msaaSamples);
-    find_pipeline_impl(ShaderType::GXCore,general,[=]{return gxcore::create_pipeline(general);},PipelinePriority::Background,0u);
+    // Preparation has not encountered the material yet. The first real draw
+    // must be able to lower this value and persist the observed general state.
+    find_pipeline_impl(ShaderType::GXCore,general,[=]{return gxcore::create_pipeline(general);},PipelinePriority::Background,UINT32_MAX);
     if(general.msaaSamples!=1) {
       general.msaaSamples=1;
-      find_pipeline_impl(ShaderType::GXCore,general,[=]{return gxcore::create_pipeline(general);},PipelinePriority::Background,0u);
+      find_pipeline_impl(ShaderType::GXCore,general,[=]{return gxcore::create_pipeline(general);},PipelinePriority::Background,UINT32_MAX);
     }
   }
 }
