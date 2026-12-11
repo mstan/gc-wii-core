@@ -32,9 +32,12 @@ gcnllr_draw_packet_replace(_gcnllr_pipeline
 
 # SDK canonical uber selection remains its own policy. Learned retail general
 # states are always restored, subject to the actual device's capabilities.
-gcnllr_draw_packet_replace(_gcnllr_pipeline
-  "      if (ubershader_mode() == 0 && ubershader_of(config) >= 0)"
-  "      const bool retailGeneral=[&]{if constexpr(requires{config.vertexLayout;})return config.vertexLayout==1;else return false;}();\n      if (ubershader_mode() == 0 && !retailGeneral && ubershader_of(config) >= 0)")
+# Only the retail packet renderer inserts that uber skip (adapt_window.cmake).
+if(GCNLLR_RENDER_PIPELINE STREQUAL "retail" AND GCNLLR_GPU_FRAME_PACKETS)
+  gcnllr_draw_packet_replace(_gcnllr_pipeline
+    "      if (ubershader_mode() == 0 && ubershader_of(config) >= 0)"
+    "      const bool retailGeneral=[&]{if constexpr(requires{config.vertexLayout;})return config.vertexLayout==1;else return false;}();\n      if (ubershader_mode() == 0 && !retailGeneral && ubershader_of(config) >= 0)")
+endif()
 gcnllr_draw_packet_replace(_gcnllr_pipeline
   "      // An ubershader pipeline a draw asked for in an earlier run: its shader"
   "      if(config.key.shader.use_dst_alpha && !webgpu::g_dualSourceBlendingSupported)continue;\n      // An ubershader pipeline a draw asked for in an earlier run: its shader")
