@@ -140,6 +140,22 @@ def uber(text, root):
     body = once(body, '    return prev;\n}\n\n// emit_fog', '    total_ztex_sample = rawtextemp;\n    return prev;\n}\n\n// emit_fog')
     body = body.replace('uv.xy / max(uv.z, 1e-6)', 'uv.xy / uv.z')
     body = body.replace('in.uv0.xy / max(in.uv0.z, 1e-6)', 'in.uv0.xy / in.uv0.z')
+    # Match the specialized shader where that is a contained change: it has
+    # no numColorChans zeroing, no fog range adjustment, and blends fog as a
+    # float mix (the framebuffer then quantizes).
+    body = once(body, '    let nchans = kb(K_num_color_chans);\n'
+                '    if (nchans == 0u) { o.color0 = vec4f(0.0); }\n'
+                '    if (nchans <= 1u) { o.color1 = vec4f(0.0); }\n', '')
+    range_begin = '    if (kb(K_fog_range) != 0u) {'
+    range_end = '    var fogv = clamp(ze - psc.fogf.y, 0.0, 1.0);'
+    if body.count(range_begin) != 1 or body.count(range_end) != 1:
+        raise ValueError('Pinned fog range adjustment differs')
+    a = body.index(range_begin)
+    b = body.index(range_end, a)
+    body = body[:a] + body[b:]
+    body = once(body, '    let ifog = i32(round(fogv * 256.0));\n'
+                '    return vec4i((prev.rgb * (256 - ifog) + psc.fogcolor.rgb * ifog) >> vec3u(8u), prev.a);',
+                '    return vec4i(vec3i(round(mix(vec3f(prev.rgb), vec3f(psc.fogcolor.rgb), fogv))), prev.a);')
     extension = '\nnamespace {\nconstexpr const char* kTotalBody = R"TOTAL(' + body + ')TOTAL";\n}\n'
     extension += '''
 std::string generate_total_fallback_wgsl(bool dual_source, bool writes_depth, bool depth_only) {
