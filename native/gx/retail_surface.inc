@@ -115,6 +115,7 @@ static void machine_finish_surface() {
         surface.indexRange=gfx::push_indices(surface.indices.data(),surface.indices.size(),4);
         surface.uploadFrame=gfx::current_frame_id();
     }
+    MachineFallbackScope fallback(surface.vertices.data(),surface.vertices.size(),surface.indices.data(),surface.indices.size());
     push_gx_draw(GX_TRIANGLES,surface.format,static_cast<u16>(surface.count),surface.vertexRange,surface.indexRange,
                  static_cast<u32>(surface.indices.size()/sizeof(u16)),arrays);
 }
@@ -185,8 +186,6 @@ static void machine_emit_surface_batch() {
         }
     } else {
         ++machine_geometry_stats.group_hits;
-        batch.surfaces.clear();
-        batch.surface_key=0;
     }
     const auto arrays=batch.arrays;
     machine_prepare_arrays(arrays,persistent?0:batch.vertices.size(),persistent?0:batch.indices.size());
@@ -195,8 +194,17 @@ static void machine_emit_surface_batch() {
     gcnllr_aurora_retail_draw();
     const auto vertices=persistent ? entry.vertices : gfx::push_verts(batch.vertices.data(),batch.vertices.size(),4);
     const auto indices=persistent ? entry.indices : gfx::push_indices(batch.indices.data(),batch.indices.size(),4);
+    MachineFallbackScope fallback(batch.vertices.data(),batch.vertices.size(),batch.indices.data(),batch.indices.size(),+[] {
+        if(!machine_batch.surfaces.empty())machine_flatten_surface_batch();
+        machine_fallback_vertices=machine_batch.vertices.data();
+        machine_fallback_vertex_bytes=machine_batch.vertices.size();
+        machine_fallback_indices=machine_batch.indices.data();
+        machine_fallback_index_bytes=machine_batch.indices.size();
+    });
     push_gx_draw(GX_TRIANGLES,batch.format,static_cast<u16>(batch.count),vertices,indices,
         indices.size/sizeof(u16),arrays);
+    batch.surfaces.clear();
+    batch.surface_key=0;
     batch.count=0;
     batch.vertices.clear();
     batch.indices.clear();

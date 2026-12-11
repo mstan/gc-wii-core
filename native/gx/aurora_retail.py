@@ -59,6 +59,9 @@ def compose(text,root,packet_draw_state=False,draw_packet_header=None):
     if(handled)return;'''
     new=new.replace('    g_gxState.bpRegCache[regId] = value;', '''    if(!((regId>=0x8c && regId<=0x93) || (regId>=0xac && regId<=0xb3)))machine_flush_batch();
     g_gxState.bpRegCache[regId] = value;''')
+    new=new.replace('    machine_bp_valid[regId]=true;\n', '')
+    new=new.replace('    g_gxState.bpRegCache[regId] = value;',
+                    '    machine_bp_valid[regId]=true;\n    g_gxState.bpRegCache[regId] = value;')
     text=once(text,old,new)
     text=once(text,'static void handle_cp(u8 addr, u32 value, bool bigEndian) {',r'''static std::array<u32,256> machine_cp{};
 static std::array<bool,256> machine_cp_valid{};
@@ -294,6 +297,31 @@ extern "C" bool gcnllr_aurora_geometry_epoch(const void*,uint32_t,uint32_t*,uint
     text=text[:begin]+'  machine_draw_shared_overlay([&] {\n'+body+'\n  });'+text[end:]
     text=text.replace('MaxUniformSize*2u,0,storage',
                       'MaxUniformSize*(machine_overlay_shift_x!=0.f ? 9u : machine_overlay.tiles ? 5u : 2u),0,storage')
+    if packet_draw_state:
+        prefix += '#include "gfx/gxcore_draw.hpp"\n#include <gxruntime/gxcore/gxcore.hpp>\n'
+        prefix += '#include "'+(root/'retail_fallback_api.hpp').as_posix()+'"\n'
+        marker='static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Range vertRange,'
+        where=text.index(marker)
+        text=text[:where]+'#include "'+(root/'retail_fallback.inc').as_posix()+'"\n'+text[where:]
+        text=once(text, '  const auto pipeline = gfx::pipeline_ref(config);', '''  RetailShaderEncounter encounter(config);
+  const bool canFallback = retail_general_supported(config) &&
+      !machine_overlay.tiles && machine_overlay_shift_x == 0.f &&
+      (machine_fallback_vertices || machine_fallback_prepare);
+  const auto pipeline = retail_pipeline_ref(config, canFallback);
+  bool checkGeneral = false;
+#if GCNLLR_SHADER_VALIDATION
+  static const bool validateGeneral = std::getenv("GCNLLR_VALIDATE_GENERAL_SHADER") != nullptr;
+  checkGeneral = validateGeneral;
+#endif
+  if (canFallback && (checkGeneral || !gfx::pipeline_ready(pipeline))) {
+    if (machine_fallback_prepare) machine_fallback_prepare();
+    if (machine_general_draw(config, prim, fmt, vtxCount, info, arraySizes)) {
+      encounter.general = true;
+      return;
+    }
+    // Material forms unsupported by the general path retain their exact first draw.
+    (void)retail_pipeline_ref(config, false);
+  }''')
     text=once(text,'} // namespace aurora::gx::fifo',
         '#include "'+(root/'retail_checkpoint.inc').as_posix()+'"\n} // namespace aurora::gx::fifo')
     return prefix+text

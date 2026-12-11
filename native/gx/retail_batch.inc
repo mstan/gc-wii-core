@@ -44,6 +44,7 @@ static void machine_flush_batch() {
     gcnllr_aurora_retail_draw();
     const auto vertices=gfx::push_verts(batch.vertices.data(),batch.vertices.size(),4);
     const auto indices=gfx::push_indices(batch.indices.data(),batch.indices.size(),4);
+    MachineFallbackScope fallback(batch.vertices.data(),batch.vertices.size(),batch.indices.data(),batch.indices.size());
     push_gx_draw(GX_TRIANGLES,batch.format,static_cast<u16>(batch.count),vertices,indices,
         static_cast<u32>(batch.indices.size()/sizeof(u16)),arrays);
     batch.count=0;batch.vertices.clear();batch.indices.clear();batch.arrays.fill(0);
