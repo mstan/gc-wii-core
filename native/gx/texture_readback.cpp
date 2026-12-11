@@ -6,6 +6,7 @@
 #include "gfx/texture.hpp"
 #include "gfx/render_worker.hpp"
 #include "webgpu/gpu.hpp"
+#include "hitch_sink.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -38,6 +39,7 @@ std::vector<uint8_t> read_texture_rgba8(const TextureHandle& texture) {
 }
 std::vector<uint8_t> read_texture_rgba8(const wgpu::Texture& texture,wgpu::Extent3D size,
                                       wgpu::TextureFormat format) {
+    gcnllr::hitch::Span hitch(GCN_HITCH_READBACK);
     if(!texture || render_worker::is_worker_thread() || !size.width || !size.height ||
        size.width>(UINT32_MAX-255u)/4u)return {};
     const bool bgra=format==wgpu::TextureFormat::BGRA8Unorm || format==wgpu::TextureFormat::BGRA8UnormSrgb;

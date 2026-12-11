@@ -25,6 +25,7 @@ static uint32_t internal_scale=1;
 #include "native_j3d.hpp"
 #endif
 #include "present_trace.hpp"
+#include "hitch_sink.hpp"
 #include <unordered_map>
 #include "fifo_worker.hpp"
 #include "ordered_effects.hpp"
@@ -91,6 +92,7 @@ extern "C" void gcnllr_aurora_retail_ui_transform(float,float,float,float);
 namespace aurora::webgpu {
 void set_fixed_present_aspect(uint32_t width, uint32_t height) noexcept;
 }
+
 
 namespace aurora::gfx::gxcore {
 bool submit_draw_plan(const gxruntime::gxcore::DrawPlan&);
@@ -1072,6 +1074,14 @@ int start(const GcnllrNativeGxConfig* input) {
         settings.windowWidth=800;settings.windowHeight=600;
         settings.windowPosX=-1;settings.windowPosY=-1;
         settings.vsync=false;settings.startFullscreen=false;settings.pauseOnFocusLost=false;
+#if GCNLLR_SHADER_VALIDATION
+        if(const char* sample_count=std::getenv("GCNLLR_VALIDATE_MSAA")) {
+            const auto samples=std::strtoul(sample_count,nullptr,10);
+            if(samples!=1 && samples!=2 && samples!=4 && samples!=8)
+                throw std::runtime_error("MSAA validation requires 1, 2, 4 or 8 samples");
+            settings.msaa=static_cast<uint32_t>(samples);
+        }
+#endif
         settings.allowJoystickBackgroundEvents=true;settings.logLevel=LOG_INFO;settings.logCallback=log_message;
         if(retained_host) {
             retained_host=false;initialized=true;
@@ -1470,6 +1480,10 @@ const GcWiiNativeDisplayApi display_api={GC_WII_NATIVE_DISPLAY_ABI,display_aspec
 #else
 #define GCNLLR_EXPORT __attribute__((visibility("default")))
 #endif
+extern "C" GCNLLR_EXPORT void gcnllr_native_gx_set_hitch_sink(GcnHitchEmit emit,GcnHitchCount count) {
+    gcnllr::hitch::sink=emit;
+    gcnllr::hitch::counter=count;
+}
 extern "C" GCNLLR_EXPORT const GcWiiNativeSessionApi* gc_wii_native_session_get_api(uint32_t abi) {
     return abi==GC_WII_NATIVE_SESSION_ABI?&session_api:nullptr;
 }

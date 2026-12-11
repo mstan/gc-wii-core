@@ -76,8 +76,10 @@ if(GCNLLR_ASYNC_COPIES AND (NOT GCNLLR_RESIDENT_XFB OR NOT GCNLLR_GX_COOPERATIVE
   message(FATAL_ERROR "Streamed copies require observed memory and cooperative completion")
 endif()
 include("${CMAKE_CURRENT_LIST_DIR}/adapt_window.cmake")
+target_include_directories(aurora_gx PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../include")
 include("${CMAKE_CURRENT_LIST_DIR}/adapt_worker_timing.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/adapt_retail.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/adapt_total_fallback.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/adapt_efb.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/adapt_viewport_depth.cmake")
 set(GCNLLR_GPU_BACKEND "auto" CACHE STRING "Native GPU backend: auto, d3d12 or vulkan")
@@ -145,6 +147,10 @@ add_library(gcnllr-native-gx SHARED "${CMAKE_CURRENT_LIST_DIR}/gx.cpp" "${CMAKE_
   "${CMAKE_CURRENT_LIST_DIR}/efb_depth.cpp" "${CMAKE_CURRENT_LIST_DIR}/native_scene.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/native_gui.cpp" "${CMAKE_CURRENT_LIST_DIR}/native_gui_effects.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/native_gui_program.cpp")
+target_compile_definitions(gcnllr-native-gx PRIVATE GCNLLR_SHADER_VALIDATION=$<BOOL:${GCNLLR_DEVELOPMENT}>)
+if(GCNLLR_RENDER_PIPELINE STREQUAL "retail" AND GCNLLR_GPU_FRAME_PACKETS)
+  target_include_directories(gcnllr-native-gx BEFORE PRIVATE "${CMAKE_BINARY_DIR}/gcnllr-services/adapted")
+endif()
 option(GC_WII_NATIVE_J3D "Build native J3D resource/material renderer (experimental consumer binding)" OFF)
 target_compile_definitions(gcnllr-native-gx PRIVATE GC_WII_NATIVE_J3D=$<BOOL:${GC_WII_NATIVE_J3D}>)
 if(GC_WII_NATIVE_J3D)

@@ -31,7 +31,7 @@ def compose(text,root,packet_draw_state=False,draw_packet_header=None):
         '#include "command_processor.hpp"\n#include "'+(root/'retail_vertex_plan.hpp').as_posix()+'"')
     text=once(text,'static u32 s_display_list_depth = 0;',
         '#include "'+(root/'retail_raster.inc').as_posix()+'"\n#include "'+
-        (root/'retail_overlay.inc').as_posix()+'"\nstatic std::array<bool,256> machine_bp_valid{};\nstatic void machine_flush_batch();\nstatic void machine_invalidate_vertex_plans();\nstatic u32 s_display_list_depth = 0;')
+        (root/'retail_overlay.inc').as_posix()+'"\nstatic std::array<bool,256> machine_bp_valid{};\nstatic void machine_flush_batch();\nstatic void machine_invalidate_vertex_plans();\nstatic void machine_fallback_bp(u32,u32);\nstatic void machine_reset_fallback();\nstatic u32 s_display_list_depth = 0;')
     # A second entry shares the entire donor command loop and live GX state.
     # Recursive display lists use the same adapted complete-input entry.
     start=text.index('void process(const u8* data, u32 size, bool bigEndian) {')
@@ -59,7 +59,16 @@ def compose(text,root,packet_draw_state=False,draw_packet_header=None):
     if(handled)return;'''
     new=new.replace('    g_gxState.bpRegCache[regId] = value;', '''    if(!((regId>=0x8c && regId<=0x93) || (regId>=0xac && regId<=0xb3)))machine_flush_batch();
     g_gxState.bpRegCache[regId] = value;''')
+    new=new.replace('    machine_bp_valid[regId]=true;\n', '')
+    new=new.replace('    g_gxState.bpRegCache[regId] = value;',
+                    '    machine_bp_valid[regId]=true;\n    g_gxState.bpRegCache[regId] = value;')
     text=once(text,old,new)
+    if packet_draw_state:
+        text=once(text,'    g_gxState.bpRegCache[regId] = value;',
+            '    g_gxState.bpRegCache[regId] = value;\n    machine_fallback_bp(regId,value);')
+    else:
+        text=once(text,'static void machine_fallback_bp(u32,u32);\nstatic void machine_reset_fallback();',
+            'static void machine_fallback_bp(u32,u32){}\nstatic void machine_reset_fallback(){}')
     text=once(text,'static void handle_cp(u8 addr, u32 value, bool bigEndian) {',r'''static std::array<u32,256> machine_cp{};
 static std::array<bool,256> machine_cp_valid{};
 extern "C" void gcnllr_aurora_retail_reset(){machine_cp_valid.fill(false);machine_bp_valid.fill(false);machine_invalidate_vertex_plans();machine_viewport_valid=machine_projection_valid=false;machine_raster_dirty=true;}
@@ -239,7 +248,7 @@ static void handle_cp(u8 addr, u32 value, bool bigEndian) {
     text=once(text,entry,'#if GCNLLR_COMPILED_SURFACES\nstatic bool machine_surface(u32,const u8*,u32);\nstatic void machine_reset_surfaces();\n#endif\n'+entry)
     reset_uniforms='\n  reset_retail_uniforms();' if packet_draw_state else ''
     text=once(text,'gcnllr_aurora_retail_reset(){','gcnllr_aurora_retail_reset(){'+reset_uniforms+
-        '\n#if GCNLLR_COMPILED_SURFACES\n  machine_reset_surfaces();\n#endif\n')
+        '\n  machine_reset_fallback();\n#if GCNLLR_COMPILED_SURFACES\n  machine_reset_surfaces();\n#endif\n')
     marker='std::string read_string(const u8* data, u32& pos, u32 size, bool bigEndian) {'
     text=once(text,marker,'#if GCNLLR_COMPILED_SURFACES\n#include "'+(root/'retail_surface.inc').as_posix()+'"\n#endif\n'+marker)
     start=text.index(entry)
@@ -294,6 +303,51 @@ extern "C" bool gcnllr_aurora_geometry_epoch(const void*,uint32_t,uint32_t*,uint
     text=text[:begin]+'  machine_draw_shared_overlay([&] {\n'+body+'\n  });'+text[end:]
     text=text.replace('MaxUniformSize*2u,0,storage',
                       'MaxUniformSize*(machine_overlay_shift_x!=0.f ? 9u : machine_overlay.tiles ? 5u : 2u),0,storage')
+    if packet_draw_state:
+        prefix += '#include "gxcore_draw.hpp"\n#include <gxruntime/gxcore/gxcore.hpp>\n'
+        prefix += '#include "'+(root/'total_fallback.hpp').as_posix()+'"\n'
+        prefix += '#include "'+(root/'retail_fallback_api.hpp').as_posix()+'"\n'
+        marker='static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Range vertRange,'
+        where=text.index(marker)
+        text=text[:where]+'#include "'+(root/'retail_fallback.inc').as_posix()+'"\n'+text[where:]
+        text=once(text, '  const auto pipeline = gfx::pipeline_ref(config);', '''  gcnllr::hitch::refusal_counted = false;
+  gcnllr::hitch::refusal = retail_general_reason(config);
+  if(config.cullMode==GX_CULL_ALL || (config.depthCompare && config.depthFunc==GX_NEVER))return;
+  if (gcnllr::hitch::refusal == GCN_FALLBACK_READY &&
+      !(machine_fallback_vertices || machine_fallback_prepare))
+    gcnllr::hitch::refusal = GCN_FALLBACK_NO_SCOPE;
+  const bool canFallback = gcnllr::hitch::refusal == GCN_FALLBACK_READY;
+  const auto pipeline = retail_pipeline_ref(config, canFallback);
+  bool checkGeneral = false;
+#if GCNLLR_SHADER_VALIDATION
+  static const bool validateGeneral = std::getenv("GCNLLR_VALIDATE_GENERAL_SHADER") != nullptr;
+  checkGeneral = validateGeneral;
+#endif
+  if (canFallback && (checkGeneral || !gfx::pipeline_ready(pipeline))) {
+    if (machine_fallback_prepare) machine_fallback_prepare();
+    bool drawn=false,failed=false;
+    machine_draw_shared_overlay([&] {
+      if(machine_general_draw(config,prim,fmt,vtxCount,info,arraySizes))drawn=true;
+      else failed=true;
+    });
+    if(!failed)return;
+    if(drawn)throw std::runtime_error("General overlay draw failed after a submitted view");
+    // Material forms unsupported by the general path retain their exact first draw.
+    (void)retail_pipeline_ref(config, false);
+  }
+  machine_update_fallback_cached(config,vtxCount);''')
+        # Give direct non-batched lines/points and the host indexed extension
+        # the same original-input scope as retail triangle/surface batches.
+        text=once(text,'  handle_draw_unmerged(prim, fmt, vtxCount, vertRange, arraySizes);',
+            '  MachineFallbackScope fallback(data+pos-totalVtxBytes,totalVtxBytes,nullptr,0);\n  handle_draw_unmerged(prim, fmt, vtxCount, vertRange, arraySizes);')
+        text=once(text,'  push_gx_draw(prim, fmt, vtxCount, vertRange, idxRange, numIndices, arraySizes);',
+            '  MachineFallbackScope fallback(machine_fallback_vertices,machine_fallback_vertex_bytes,\n      numIndices ? handle_draw_unmerged_idxBuf.data() : nullptr,size_t(numIndices)*sizeof(u16));\n  push_gx_draw(prim, fmt, vtxCount, vertRange, idxRange, numIndices, arraySizes);\n  handle_draw_unmerged_idxBuf.clear();')
+        text=once(text,'    idxRange = gfx::push_indices(realBuf.data(), realBuf.size(), 4);\n    realBuf.clear();',
+            '    idxRange = gfx::push_indices(realBuf.data(), realBuf.size(), 4);')
+        text=once(text,'    const gfx::Range idxRange = gfx::push_indices(data + pos, idxBytes, 4);',
+            '    const auto* fallback_indices=data+pos;\n    const gfx::Range idxRange = gfx::push_indices(data + pos, idxBytes, 4);')
+        text=once(text,'    if (indexCount != 0) {\n      push_gx_draw(prim, fmt, vtxCount, vertRange, idxRange, indexCount, arraySizes);',
+            '    if (indexCount != 0) {\n      MachineFallbackScope fallback(data+pos-totalVtxBytes,totalVtxBytes,fallback_indices,idxBytes);\n      push_gx_draw(prim, fmt, vtxCount, vertRange, idxRange, indexCount, arraySizes);')
     text=once(text,'} // namespace aurora::gx::fifo',
         '#include "'+(root/'retail_checkpoint.inc').as_posix()+'"\n} // namespace aurora::gx::fifo')
     return prefix+text

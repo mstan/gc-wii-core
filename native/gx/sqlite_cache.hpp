@@ -7,7 +7,8 @@
 #endif
 
 namespace gcnllr {
-inline int open_shader_cache(const char* path, sqlite3** database) {
+inline int open_shader_cache(const char* path, sqlite3** database,
+                             int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE) {
 #ifdef _WIN32
     if (sqlite3_vfs_find("win32-longpath")) {
         std::error_code error;
@@ -22,9 +23,9 @@ inline int open_shader_cache(const char* path, sqlite3** database) {
                 : u8R"(\\?\)" + name;
         }
         return sqlite3_open_v2(reinterpret_cast<const char*>(name.c_str()), database,
-                               SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, "win32-longpath");
+                               flags, "win32-longpath");
     }
 #endif
-    return sqlite3_open_v2(path, database, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
+    return sqlite3_open_v2(path, database, flags, nullptr);
 }
 }

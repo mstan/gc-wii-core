@@ -47,6 +47,7 @@ string(REPLACE "${_gcnllr_device_cache_path}"
 string(REPLACE "sqlite3_open(file.c_str(), &db)" "gcnllr::open_shader_cache(file.c_str(), &db)"
   _gcnllr_device_cache "${_gcnllr_device_cache}")
 set(_gcnllr_device_cache_adapted "${CMAKE_BINARY_DIR}/gcnllr-services/adapted/gpu_cache.cpp")
+include("${CMAKE_CURRENT_LIST_DIR}/adapt_device_blob_cache.cmake")
 file(CONFIGURE OUTPUT "${_gcnllr_device_cache_adapted}" CONTENT "${_gcnllr_device_cache}" @ONLY)
 get_target_property(_gcnllr_core_sources aurora_core SOURCES)
 list(REMOVE_ITEM _gcnllr_core_sources lib/webgpu/gpu_cache.cpp)
@@ -382,16 +383,18 @@ if(GCNLLR_GPU_FRAME_PACKETS)
   if(_gcnllr_pipeline_cv_at EQUAL -1)
     message(FATAL_ERROR "Pinned blocking pipeline wait differs")
   endif()
-  string(REPLACE "${_gcnllr_pipeline_cv}" [=[    static const bool profileWait = std::getenv("GCNLLR_GX_PROFILE") != nullptr;
-    const auto waitBegin = profileWait ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+  string(REPLACE "${_gcnllr_pipeline_cv}" [=[    const auto waitBegin = gcnllr::hitch::now();
     g_pipelineReadyCv.wait(lock, [=] { return g_pipelines.contains(hash) || g_pipelineThreadEnd; });
-    if (profileWait) {
-      const auto waitEnd = std::chrono::steady_clock::now();
-      const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(waitEnd - waitBegin).count();
-      if (elapsed >= 2000)
-        Log.info("Blocking pipeline frame={} key={:x} time_us={} stamp_ns={}", current_frame(), hash, elapsed,
-                 std::chrono::duration_cast<std::chrono::nanoseconds>(waitEnd.time_since_epoch()).count());
-    }]=] _gcnllr_pipeline "${_gcnllr_pipeline}")
+    const auto waitEnd = gcnllr::hitch::now();
+    const bool generalWait = type == ShaderType::GXCore;
+    const auto reason = generalWait ? 0u : gcnllr::hitch::refusal;
+    gcnllr::hitch::emit(generalWait ? GCN_HITCH_GENERAL_WAIT : GCN_HITCH_PIPELINE_WAIT,
+        reason, hash, waitBegin, waitEnd, current_frame());
+    if (!generalWait && reason && !gcnllr::hitch::refusal_counted) {
+      gcnllr::hitch::count(GCN_HITCH_REFUSAL,reason);
+      gcnllr::hitch::refusal_counted=true;
+    }
+]=] _gcnllr_pipeline "${_gcnllr_pipeline}")
   set(_gcnllr_pipeline_wait [=[    auto pipelineIt = g_pipelines.find(hash);
     if (pipelineIt != g_pipelines.end() && persist && firstFrameUsed < pipelineIt->second.firstFrameUsed) {]=])
   string(FIND "${_gcnllr_pipeline}" "${_gcnllr_pipeline_wait}" _gcnllr_pipeline_wait_at)
@@ -444,6 +447,11 @@ if(GCNLLR_GPU_FRAME_PACKETS)
   endif()
 endif()
 include("${CMAKE_CURRENT_LIST_DIR}/adapt_resident_pipeline.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/adapt_recipe_cache.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/adapt_retail_fallback.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/adapt_hitch.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/adapt_compile_scheduling.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/adapt_general_preparation.cmake")
 set(_gcnllr_pipeline_path "${CMAKE_BINARY_DIR}/gcnllr-services/adapted/pipeline_cache.cpp")
 file(CONFIGURE OUTPUT "${_gcnllr_pipeline_path}" CONTENT "${_gcnllr_pipeline}" @ONLY)
 get_target_property(_gcnllr_gx_sources aurora_gx SOURCES)
@@ -651,6 +659,16 @@ endif()
 string(SUBSTRING "${_gcnllr_texture}" 0 ${_gcnllr_readback_first} _gcnllr_texture_before)
 string(SUBSTRING "${_gcnllr_texture}" ${_gcnllr_readback_last} -1 _gcnllr_texture_after)
 set(_gcnllr_texture "${_gcnllr_texture_before}${_gcnllr_texture_after}")
+string(PREPEND _gcnllr_texture "#include \"${CMAKE_CURRENT_LIST_DIR}/hitch_sink.hpp\"\n")
+gcnllr_draw_packet_replace(_gcnllr_texture
+  "                                    bool tlut, const char* label) noexcept {"
+  "                                    bool tlut, const char* label) noexcept {\n  gcnllr::hitch::Span hitch(GCN_HITCH_TEXTURE_UPLOAD);")
+gcnllr_draw_packet_replace(_gcnllr_texture "  ConvertedTexture converted;"
+  "  const auto decode_begin=gcnllr::hitch::now();\n  ConvertedTexture converted;")
+gcnllr_draw_packet_replace(_gcnllr_texture "  uint32_t offset = 0;"
+  "  gcnllr::hitch::emit(GCN_HITCH_TEXTURE_DECODE,0,0,decode_begin,gcnllr::hitch::now());\n  uint32_t offset = 0;")
+gcnllr_draw_packet_replace(_gcnllr_texture "void write_texture(TextureRef& ref, ArrayRef<uint8_t> data) noexcept {"
+  "void write_texture(TextureRef& ref, ArrayRef<uint8_t> data) noexcept {\n  gcnllr::hitch::Span hitch(GCN_HITCH_TEXTURE_UPLOAD);")
 set(_gcnllr_texture_path "${CMAKE_BINARY_DIR}/gcnllr-services/adapted/texture.cpp")
 file(CONFIGURE OUTPUT "${_gcnllr_texture_path}" CONTENT "${_gcnllr_texture}" @ONLY)
 get_target_property(_gcnllr_gx_sources aurora_gx SOURCES)
@@ -1054,6 +1072,15 @@ string(REPLACE "${_gcnllr_find_binding}"
   _gcnllr_common "${_gcnllr_common}")
 string(PREPEND _gcnllr_common "#include <stdexcept>\n")
 include("${CMAKE_CURRENT_LIST_DIR}/adapt_resident_frame.cmake")
+string(PREPEND _gcnllr_common "#include \"${CMAKE_CURRENT_LIST_DIR}/hitch_sink.hpp\"\n")
+gcnllr_draw_packet_replace(_gcnllr_common "static size_t acquire_frame_slot() {"
+  "static size_t acquire_frame_slot() {\n  gcnllr::hitch::Span hitch_span(GCN_HITCH_FRAME_SLOT);")
+gcnllr_draw_packet_replace(_gcnllr_common "static bool wait_for_staging_buffer(size_t slot) {"
+  "static bool wait_for_staging_buffer(size_t slot) {\n  gcnllr::hitch::Span hitch_span(GCN_HITCH_STAGING);")
+gcnllr_draw_packet_replace(_gcnllr_common "static std::optional<size_t> acquire_mapped_staging_buffer() {"
+  "static std::optional<size_t> acquire_mapped_staging_buffer() {\n  gcnllr::hitch::Span hitch_span(GCN_HITCH_STAGING);")
+gcnllr_draw_packet_replace(_gcnllr_common "bool segment_frame() {"
+  "bool segment_frame() {\n  gcnllr::hitch::Span hitch_span(GCN_HITCH_SEGMENT_SUBMIT);")
 file(CONFIGURE OUTPUT "${_gcnllr_common_path}" CONTENT "${_gcnllr_common}" @ONLY)
 get_target_property(_gcnllr_gx_sources aurora_gx SOURCES)
 list(REMOVE_ITEM _gcnllr_gx_sources lib/gfx/common.cpp)

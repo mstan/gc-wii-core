@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: MIT
+#include <gcnllr/hitch_ring.h>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <mutex>
+namespace {
+std::array<GcnHitchEvent,GCN_HITCH_CAPACITY> events;
+std::array<std::atomic<uint64_t>,GCN_HITCH_CAUSE_COUNT*GCN_HITCH_DETAIL_COUNT> counters{};
+std::atomic<uint64_t> field{},present{};
+uint64_t written{};
+std::mutex mutex;
+constexpr const char* causes[]={"specialized_pipeline_wait","general_variant_wait",
+    "compile_queue","compile","frame_slot_wait","staging_wait","copy_readback",
+    "materialization","segment_submit","texture_decode","texture_upload","disc_io",
+    "audio_throttle","cache_prune","held_field","audio_underrun","fallback_draw",
+    "async_queued","fallback_refusal"};
+constexpr const char* reasons[]={"ready","line","cull_all","logic","dst_alpha",
+    "polygon_offset","texgen_normalize","post_matrix_index","normal_texgen",
+    "bump_normal","high_uv","lighting_without_normal","no_fallback_scope",
+    "z_texture","early_depth_alpha","array_endian","array_missing","draw_plan",
+    "constants_unresolved","texgen_unsupported","index_payload","depth_form",
+    "staging_capacity","overlay"};
+static_assert(std::size(causes)==GCN_HITCH_CAUSE_COUNT);
+static_assert(std::size(reasons)==GCN_FALLBACK_REASON_COUNT);
+}
+extern "C" uint64_t gcn_hitch_now_ns(void) {
+    return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+extern "C" void gcn_hitch_reset(void) {
+    std::lock_guard lock(mutex);written=0;field=0;present=0;
+    for(auto& counter:counters)counter.store(0,std::memory_order_relaxed);
+}
+extern "C" void gcn_hitch_context(uint64_t f,uint64_t p) {
+    field.store(f,std::memory_order_relaxed);present.store(p,std::memory_order_relaxed);
+}
+extern "C" void gcn_hitch_record(uint32_t cause,uint32_t detail,uint64_t key,
+                                  uint64_t begin,uint64_t end,uint64_t p) {
+    if(cause>=GCN_HITCH_CAUSE_COUNT || end<begin)return;
+    const uint64_t duration=end-begin;
+    if(cause!=GCN_HITCH_PIPELINE_WAIT && cause!=GCN_HITCH_GENERAL_WAIT &&
+       cause!=GCN_HITCH_COMPILE && cause!=GCN_HITCH_COMPILE_QUEUE &&
+       cause!=GCN_HITCH_HELD_FIELD && cause!=GCN_HITCH_AUDIO_UNDERRUN && duration<1000000)return;
+    const auto f=field.load(std::memory_order_relaxed);
+    if(!p)p=present.load(std::memory_order_relaxed);
+    std::lock_guard lock(mutex);
+    const auto sequence=++written;
+    events[(sequence-1)%events.size()]={sequence,f,p,begin,duration,key,cause,detail};
+}
+extern "C" void gcn_hitch_count(uint32_t cause,uint32_t detail,uint64_t amount) {
+    if(cause<GCN_HITCH_CAUSE_COUNT && detail<GCN_HITCH_DETAIL_COUNT)
+        counters[cause*GCN_HITCH_DETAIL_COUNT+detail].fetch_add(amount,std::memory_order_relaxed);
+}
+extern "C" uint64_t gcn_hitch_counter(uint32_t cause,uint32_t detail) {
+    return cause<GCN_HITCH_CAUSE_COUNT && detail<GCN_HITCH_DETAIL_COUNT ?
+        counters[cause*GCN_HITCH_DETAIL_COUNT+detail].load(std::memory_order_relaxed):0;
+}
+extern "C" uint64_t gcn_hitch_written(void) {std::lock_guard lock(mutex);return written;}
+extern "C" uint32_t gcn_hitch_read(uint64_t after,GcnHitchEvent* out,uint32_t capacity) {
+    if(!out || !capacity)return 0;
+    std::lock_guard lock(mutex);
+    if(after>=written)return 0;
+    const auto oldest=written>events.size()?written-events.size()+1:1;
+    const auto first=after>=oldest?after+1:oldest;
+    uint32_t count=0;
+    for(auto i=first;i<=written && count<capacity;++i)out[count++]=events[(i-1)%events.size()];
+    return count;
+}
+extern "C" const char* gcn_hitch_cause_name(uint32_t cause) {
+    return cause<std::size(causes)?causes[cause]:"unknown";
+}
+extern "C" const char* gcn_fallback_reason_name(uint32_t detail) {
+    return detail<std::size(reasons)?reasons[detail]:"unknown";
+}
+extern "C" int gcn_hitch_dump(FILE* file) {
+    if(!file)return 0;
+    std::lock_guard lock(mutex);
+    const auto oldest=written>events.size()?written-events.size()+1:1;
+    std::fprintf(file,"{\"version\":1,\"clock\":\"steady_ns\",\"capacity\":%u,\"written\":%llu,\"first_available\":%llu,\"events\":[",
+        GCN_HITCH_CAPACITY,(unsigned long long)written,(unsigned long long)oldest);
+    for(auto i=oldest;i<=written;++i) {
+        const auto& e=events[(i-1)%events.size()];
+        std::fprintf(file,"%s{\"sequence\":%llu,\"field\":%llu,\"present\":%llu,\"time_ns\":%llu,\"duration_ns\":%llu,\"cause\":\"%s\",\"key\":\"%016llx\",\"detail\":%u}",
+            i==oldest?"":",",(unsigned long long)e.sequence,(unsigned long long)e.field,
+            (unsigned long long)e.present,(unsigned long long)e.time_ns,(unsigned long long)e.duration_ns,
+            gcn_hitch_cause_name(e.cause),(unsigned long long)e.key,e.detail);
+    }
+    std::fputs("],\"counters\":[",file);bool first=true;
+    for(uint32_t cause=0;cause<GCN_HITCH_CAUSE_COUNT;++cause)
+        for(uint32_t detail=0;detail<GCN_HITCH_DETAIL_COUNT;++detail) {
+            const auto value=gcn_hitch_counter(cause,detail);if(!value)continue;
+            std::fprintf(file,"%s{\"cause\":\"%s\",\"detail\":%u,\"reason\":\"%s\",\"count\":%llu}",first?"":",",
+                gcn_hitch_cause_name(cause),detail,gcn_fallback_reason_name(detail),(unsigned long long)value);first=false;
+        }
+    std::fputs("]}\n",file);return !std::ferror(file);
+}

@@ -1,0 +1,15 @@
+{
+  "format": "gcnllr.renderer-recipe-variants",
+  "version": 1,
+  "variants": {
+    "retail-frame-packets": {},
+    "retail": {
+      "1": {"config_version": 19, "config_size": 2772},
+      "3": {"config_version": 13, "config_size": 872}
+    },
+    "packet": {
+      "1": {"config_version": 13, "config_size": 2772},
+      "3": {"config_version": 13, "config_size": 872}
+    }
+  }
+}
