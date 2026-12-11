@@ -189,8 +189,18 @@ wgpu::RenderPipeline create_pipeline(const PipelineConfig& config) {
                   '  const uint32_t totalStride = data.totalFallback ? gcnllr::fallback::vertex_bytes : gxc::kVertexStrideBytes;\n  const uint32_t firstIndex =')
     render = render.replace('gxc::kVertexStrideBytes', 'totalStride')
     render = render.replace(': totalStride;', ': gxc::kVertexStrideBytes;', 1)
-    render = once(render, '  if (data.depthPipeline != 0) {\n    draw(false);',
-                  '  if (data.depthPipeline != 0) {\n    draw(data.totalFallback);')
+    # The general layout declares all four groups, its depth-only variant too:
+    # bind the texture group before the prepass draws. Rebinding the colour
+    # pipeline below clears the tracked group, so the TEV path binds it again.
+    render = once(render, '  if (data.depthPipeline != 0) {\n    draw(false);', '''  if (data.depthPipeline != 0) {
+    if (data.totalFallback && data.textureBindGroup != 0) {
+      const auto& group = find_bind_group(data.textureBindGroup);
+      if (group.Get() != g_pass.group3) {
+        pass.SetBindGroup(3, group);
+        g_pass.group3 = group.Get();
+      }
+    }
+    draw(data.totalFallback);''')
     text = text[:start] + render + text[end:]
     return once(text, 'void shutdown() {', 'void shutdown() {\n  release_total_pipelines();')
 
