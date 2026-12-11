@@ -1755,6 +1755,25 @@ extern "C" GCNLLR_EXPORT int gcnllr_native_gx_output_size(uint32_t* width,uint32
     *height=uint32_t(viewport.height);
     return *width && *height;
 }
+/* Information only: the GPU and driver that produced GPU-owned guest bytes
+ * (EFB readbacks, display copies). Session recordings note it; a replay on a
+ * different adapter warns instead of refusing. One line, no newline. */
+extern "C" GCNLLR_EXPORT int gcnllr_native_gx_adapter_identity(char* out,uint32_t size) {
+    if(!out || !size)return 0;
+    out[0]='\0';
+    if(!initialized)return 0;
+    const auto text=[](const wgpu::StringView& view) {
+        if(!view.data)return std::string();
+        return std::string(view.data,view.length==WGPU_STRLEN ? std::strlen(view.data):view.length);
+    };
+    const auto& info=aurora::webgpu::g_adapterInfo;
+    std::string line=text(info.vendor)+" | "+text(info.device)+" | "+text(info.description)+" | backend="+
+        std::to_string(static_cast<unsigned>(info.backendType))+" id="+std::to_string(info.vendorID)+":"+
+        std::to_string(info.deviceID);
+    for(char& c:line)if(c=='\n' || c=='\r')c=' ';
+    std::snprintf(out,size,"%s",line.c_str());
+    return 1;
+}
 extern "C" GCNLLR_EXPORT int gcnllr_native_gx_resize_window(uint32_t width,uint32_t height) {
     auto* window=initialized ? aurora::window::get_sdl_window():nullptr;
     return window && width>=64 && height>=64 && width<=16384 && height<=16384 &&
