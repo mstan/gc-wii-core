@@ -2,36 +2,6 @@
 // Same translation unit as the pipeline-cache owner. Keep unsupported material
 // semantics on the exact blocking path; they must never become missing draws.
 namespace aurora::gx {
-namespace {
-struct ShaderEncounterReport {
-  absl::flat_hash_set<gfx::PipelineRef> seen;
-  uint64_t general = 0, stalled = 0, blocked = 0, maximum = 0;
-  ~ShaderEncounterReport() {
-    if (!seen.empty())
-      std::fprintf(stderr,
-          "[shader-preparation] unique_encounters=%zu general=%llu stalled_over_2ms=%llu blocked_ns=%llu max_blocked_ns=%llu\n",
-          seen.size(), (unsigned long long)general, (unsigned long long)stalled,
-          (unsigned long long)blocked, (unsigned long long)maximum);
-  }
-};
-thread_local ShaderEncounterReport encounter_report;
-}
-RetailShaderEncounter::RetailShaderEncounter(const PipelineConfig& config) {
-  static const bool profile = std::getenv("GCNLLR_GX_PROFILE") != nullptr;
-  if (profile) {
-    first = encounter_report.seen.insert(xxh3_hash(config, static_cast<HashType>(gfx::ShaderType::GX))).second;
-    blocked_before = gfx::gcnllr_pipeline_blocked_ns;
-  }
-}
-RetailShaderEncounter::~RetailShaderEncounter() {
-  if (!first) return;
-  const auto blocked = gfx::gcnllr_pipeline_blocked_ns - blocked_before;
-  encounter_report.general += general;
-  encounter_report.stalled += blocked >= 2000000u;
-  encounter_report.blocked += blocked;
-  encounter_report.maximum = std::max(encounter_report.maximum, blocked);
-}
-
 bool retail_general_supported(const PipelineConfig& config) {
   const auto& shader = config.shaderConfig;
   if (shader.lineMode || config.cullMode == GX_CULL_ALL || config.blendMode == GX_BM_LOGIC ||

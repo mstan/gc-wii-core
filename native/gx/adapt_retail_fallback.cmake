@@ -5,11 +5,6 @@ if(GCNLLR_RENDER_PIPELINE STREQUAL "retail" AND GCNLLR_GPU_FRAME_PACKETS)
   target_include_directories(aurora_gx PRIVATE "${GXRUNTIME_DIR}/graphics/aurora/lib")
   target_compile_definitions(aurora_gx PRIVATE GCNLLR_SHADER_VALIDATION=$<BOOL:${GCNLLR_DEVELOPMENT}>)
   string(PREPEND _gcnllr_pipeline "#include \"${CMAKE_CURRENT_LIST_DIR}/retail_fallback_api.hpp\"\n")
-  string(PREPEND _gcnllr_pipeline
-    "#include <cstdint>\nnamespace aurora::gfx { static thread_local uint64_t gcnllr_pipeline_blocked_ns = 0; }\n")
-  gcnllr_draw_packet_replace(_gcnllr_pipeline
-    "const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(waitEnd - waitBegin).count();"
-    "gcnllr_pipeline_blocked_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(waitEnd - waitBegin).count();\n      const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(waitEnd - waitBegin).count();")
   # Only the retail caller with a correct ready fallback may queue an exact
   # pipeline asynchronously. Other callers retain first-draw blocking.
   gcnllr_draw_packet_replace(_gcnllr_pipeline

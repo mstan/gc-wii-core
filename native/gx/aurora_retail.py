@@ -298,13 +298,12 @@ extern "C" bool gcnllr_aurora_geometry_epoch(const void*,uint32_t,uint32_t*,uint
     text=text.replace('MaxUniformSize*2u,0,storage',
                       'MaxUniformSize*(machine_overlay_shift_x!=0.f ? 9u : machine_overlay.tiles ? 5u : 2u),0,storage')
     if packet_draw_state:
-        prefix += '#include "gfx/gxcore_draw.hpp"\n#include <gxruntime/gxcore/gxcore.hpp>\n'
+        prefix += '#include "gxcore_draw.hpp"\n#include <gxruntime/gxcore/gxcore.hpp>\n'
         prefix += '#include "'+(root/'retail_fallback_api.hpp').as_posix()+'"\n'
         marker='static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Range vertRange,'
         where=text.index(marker)
         text=text[:where]+'#include "'+(root/'retail_fallback.inc').as_posix()+'"\n'+text[where:]
-        text=once(text, '  const auto pipeline = gfx::pipeline_ref(config);', '''  RetailShaderEncounter encounter(config);
-  const bool canFallback = retail_general_supported(config) &&
+        text=once(text, '  const auto pipeline = gfx::pipeline_ref(config);', '''  const bool canFallback = retail_general_supported(config) &&
       !machine_overlay.tiles && machine_overlay_shift_x == 0.f &&
       (machine_fallback_vertices || machine_fallback_prepare);
   const auto pipeline = retail_pipeline_ref(config, canFallback);
@@ -316,7 +315,6 @@ extern "C" bool gcnllr_aurora_geometry_epoch(const void*,uint32_t,uint32_t*,uint
   if (canFallback && (checkGeneral || !gfx::pipeline_ready(pipeline))) {
     if (machine_fallback_prepare) machine_fallback_prepare();
     if (machine_general_draw(config, prim, fmt, vtxCount, info, arraySizes)) {
-      encounter.general = true;
       return;
     }
     // Material forms unsupported by the general path retain their exact first draw.

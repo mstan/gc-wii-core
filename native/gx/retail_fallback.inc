@@ -194,5 +194,7 @@ static bool machine_general_draw(const PipelineConfig& config, GXPrimitive primi
       .tev = true,
   });
   gfx::note_ubershader_draw();
+  static bool reported = false;
+  if (!reported) { Log.info("General shader fallback active"); reported = true; }
   return true;
 }
