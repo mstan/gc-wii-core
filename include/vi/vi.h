@@ -132,6 +132,11 @@ typedef void (*GcnViSiPollFn)(void* user, u32 half_line_count, int is_at_field_b
  * changes) paces correctly too — nothing here hardcodes 59.94/50/60 Hz. */
 typedef void (*GcnViFieldFn)(void* user, double field_period_sec);
 
+/* Start of the register-defined active-video region, after EQU and PRB.
+ * This is the framebuffer observation boundary, separate from field pacing
+ * and retrace interrupts. The callback runs synchronously on the VI owner. */
+typedef void (*GcnViScanoutFn)(void* user);
+
 typedef struct {
     u16 reg[GCN_VI_SIZE / 2];     /* 16-bit register backing (off >> 1)       */
     u32 half_line_count;          /* halflines into the current frame         */
@@ -150,6 +155,8 @@ typedef struct {
     bool          reassert_sources;
     GcnViFieldFn  field_hook;      /* sink for GCN_THROTTLE field-boundary pacing (boot.c -> dispatch.c) */
     void*         field_hook_user;
+    GcnViScanoutFn scanout_hook;
+    void*         scanout_hook_user;
 } GcnVi;
 
 /* Registered device and its authoritative field index. Host callbacks,
@@ -175,6 +182,7 @@ void gcn_vi_set_si_poll_schedule(GcnVi* vi, const u32* next_poll);
 void gcn_vi_acknowledge_sources(GcnVi* vi);
 /* Register the field-boundary pacing hook (GcnViFieldFn doc above). */
 void gcn_vi_set_field_hook(GcnVi* vi, GcnViFieldFn fn, void* user);
+void gcn_vi_set_scanout_hook(GcnVi* vi, GcnViScanoutFn fn, void* user);
 /* Register the guest CPU (for its RAM pointer) so vi.c can hand the host
  * window (GCN_WINDOW=1, host/host_window.h) the live XFB bytes at each field
  * boundary — same CPUState* wiring gcn_gx_init already takes directly (no
