@@ -8,6 +8,7 @@ void gcn_ring_event(u16 kind, u32 detail, u32 aux, u32 pc) {
     (void)kind; (void)detail; (void)aux; (void)pc;
 }
 int gcn_host_window_enabled(void) { return 0; }
+int gcn_host_window_quit_requested(void) { return 0; }
 void gcn_host_window_present(const u8* xfb, u32 width, u32 height, u32 stride) {
     (void)xfb; (void)width; (void)height; (void)stride;
 }

@@ -184,8 +184,10 @@ void gcn_vi_acknowledge_sources(GcnVi* vi);
 void gcn_vi_set_field_hook(GcnVi* vi, GcnViFieldFn fn, void* user);
 void gcn_vi_set_scanout_hook(GcnVi* vi, GcnViScanoutFn fn, void* user);
 /* Register the guest CPU (for its RAM pointer) so vi.c can hand the host
- * window (GCN_WINDOW=1, host/host_window.h) the live XFB bytes at each field
- * boundary — same CPUState* wiring gcn_gx_init already takes directly (no
+ * window (GCN_WINDOW=1, host/host_window.h) the live XFB bytes at the start
+ * of active video, like the scanout hook; the window's input/status poll
+ * (gcn_host_window_quit_requested) keeps the field boundary — same
+ * CPUState* wiring gcn_gx_init already takes directly (no
  * generic hook indirection needed: unlike si_poll_hook, which exists so
  * vi.c stays free of a si.h dependency, host_window.h has no dependency on
  * vi.h/si.h to avoid — it declares only plain (const u8*,u32,u32,u32)). No

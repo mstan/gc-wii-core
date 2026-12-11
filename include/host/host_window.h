@@ -66,7 +66,8 @@ void gcn_host_window_start(CPUState* cpu);
 /* Publish one XFB field to the window. MUST be called on the MAIN emulation
  * thread: it synchronously memcpys `stride*height` bytes out of guest RAM
  * into an internal buffer (guarded by an SRWLock) before returning, because
- * the guest can rewrite the XFB immediately after a VI field boundary. The
+ * the guest can rewrite the XFB immediately after VI starts active video
+ * (where vi.c presents; it never samples the XFB at the field boundary). The
  * window thread later reads that buffer under the same lock, converts
  * YUY2->RGB, and blits — so no torn frame is ever displayed. No-op if the
  * window is not enabled/started. */
