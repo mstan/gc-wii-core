@@ -11,6 +11,7 @@ std::unordered_map<std::string,BlobEntry> blob_memory;
 std::deque<BlobWrite> blob_writes;
 size_t blob_bytes{},blob_write_bytes{};
 uint64_t blob_serial{},blob_memory_hits{},blob_sqlite_hits{},blob_misses{},blob_stores{},blob_dropped{},blob_persisted{};
+uint64_t blob_oversize_loads{},blob_oversize_stores{};
 bool blob_stop{},blob_prune{};
 constexpr size_t BlobMemoryLimit=128u*1024u*1024u,BlobWriteLimit=64u*1024u*1024u,BlobEntries=8192;
 void stop_blob_writer();
@@ -57,43 +58,86 @@ std::shared_ptr<DeviceBlob> read_device_blob(const std::string& key) {
     return result;
 }
 
+// A row as stored: the key hash and the value, compressed when that is smaller.
+struct EncodedBlob {
+    XXH128_hash_t key;
+    std::shared_ptr<DeviceBlob> raw;
+    std::vector<uint8_t> packed;
+    bool compressed{};
+};
+EncodedBlob encode_device_blob(const BlobWrite& write) {
+    EncodedBlob blob{XXH128(write.key.data(),write.key.size(),0),write.bytes,{},false};
+#if defined(AURORA_CACHE_USE_ZSTD)
+    const auto bound=ZSTD_compressBound(write.bytes->size());
+    if(!ZSTD_isError(bound)) {
+        blob.packed.resize(bound);
+        const auto packed=ZSTD_compress(blob.packed.data(),blob.packed.size(),write.bytes->data(),write.bytes->size(),0);
+        if(!ZSTD_isError(packed) && packed<write.bytes->size()) {
+            blob.packed.resize(packed);blob.compressed=true;
+        } else {
+            blob.packed.clear();
+        }
+    }
+#endif
+    return blob;
+}
+// Caller holds cache_mutex inside an open transaction.
+bool write_device_blob(const EncodedBlob& blob) {
+    struct Reset {~Reset(){sqlite3_reset(store_stmt);sqlite3_clear_bindings(store_stmt);}} reset;
+    static const uint8_t empty{};
+    const void* value=blob.compressed ? blob.packed.data() : blob.raw->data();
+    const size_t bytes=blob.compressed ? blob.packed.size() : blob.raw->size();
+    // A null pointer binds SQL NULL, which the NOT NULL value column rejects.
+    if(!value)value=&empty;
+    if(sqlite3_bind_blob64(store_stmt,1,&blob.key,sizeof(blob.key),SQLITE_TRANSIENT)!=SQLITE_OK ||
+       sqlite3_bind_blob64(store_stmt,2,value,bytes,SQLITE_STATIC)!=SQLITE_OK ||
+       sqlite3_bind_int64(store_stmt,3,static_cast<sqlite3_int64>(blob.raw->size()))!=SQLITE_OK ||
+       sqlite3_bind_int(store_stmt,4,blob.compressed ? 1 : 0)!=SQLITE_OK)return false;
+    if(sqlite3_step(store_stmt)!=SQLITE_DONE) {
+        Log.error("Failed to insert row: {}",sqlite3_errmsg(db));
+        return false;
+    }
+    return true;
+}
+
+// Compression runs outside cache_mutex; the lock covers only the transaction,
+// so a load on another thread waits for SQLite work, never for ZSTD.
 void device_blob_writer() {
     for(;;) {
-        std::deque<BlobWrite> batch;bool prune=false;
+        std::deque<BlobWrite> batch;
         {
             std::unique_lock lock(blob_mutex);
-            blob_ready.wait(lock,[]{return blob_stop || blob_prune || !blob_writes.empty();});
-            if(blob_stop && !blob_prune && blob_writes.empty())return;
+            blob_ready.wait(lock,[]{return blob_stop || !blob_writes.empty();});
+            if(blob_stop && blob_writes.empty())return;
             batch.swap(blob_writes);blob_write_bytes=0;
-            prune=blob_prune;blob_prune=false;
         }
-        if(!batch.empty()) {
-            size_t committed=0;
-            try {
-                std::lock_guard lock(cache_mutex);
-                if(cache_init()) {
-                    sqlite::Transaction transaction(db,Log,true);
-                    if(transaction) {
-                        size_t written=0;
-                        for(const auto& write:batch) {
-                            if(persist_device_blob(write.key.data(),write.key.size(),write.bytes->data(),write.bytes->size(),nullptr))++written;
-                        }
-                        transaction.commit();
-                        if(!transaction)committed=written;
+        size_t committed=0;
+        try {
+            std::vector<EncodedBlob> encoded;
+            encoded.reserve(batch.size());
+            for(const auto& write:batch)encoded.push_back(encode_device_blob(write));
+            std::vector<XXH128_hash_t> written;
+            written.reserve(encoded.size());
+            std::lock_guard lock(cache_mutex);
+            if(cache_init()) {
+                sqlite::Transaction transaction(db,Log,true);
+                if(transaction) {
+                    for(const auto& blob:encoded)
+                        if(write_device_blob(blob))written.push_back(blob.key);
+                    transaction.commit();
+                    if(!transaction) {
+                        committed=written.size();
+                        cache_keys_used.insert(cache_keys_used.end(),written.begin(),written.end());
                     }
                 }
-            } catch(const std::exception& error) {
-                Log.warn("Device cache batch was not saved: {}",error.what());
-            } catch(...) {
-                Log.warn("Device cache batch was not saved");
             }
-            std::lock_guard lock(blob_mutex);
-            blob_persisted+=committed;blob_dropped+=batch.size()-committed;
+        } catch(const std::exception& error) {
+            Log.warn("Device cache batch was not saved: {}",error.what());
+        } catch(...) {
+            Log.warn("Device cache batch was not saved");
         }
-        if(prune) {
-            gcnllr::hitch::Span span(GCN_HITCH_CACHE_PRUNE);
-            prune_device_blobs();
-        }
+        std::lock_guard lock(blob_mutex);
+        blob_persisted+=committed;blob_dropped+=batch.size()-committed;
     }
 }
 void ensure_blob_writer() {
@@ -109,7 +153,8 @@ void stop_blob_writer() {
 }
 
 size_t load_from_cache(const void* key,size_t keySize,void* value,size_t valueSize,void*) {
-    if(!key || keySize>4096)return 0;
+    if(!key)return 0;
+    if(keySize>4096) {std::lock_guard lock(blob_mutex);++blob_oversize_loads;return 0;}
     try {
         const std::string name(static_cast<const char*>(key),keySize);
         std::shared_ptr<DeviceBlob> bytes;
@@ -130,7 +175,8 @@ size_t load_from_cache(const void* key,size_t keySize,void* value,size_t valueSi
     } catch(...) {return 0;}
 }
 void store_to_cache(const void* key,size_t keySize,const void* value,size_t valueSize,void*) {
-    if(!key || keySize>4096 || (!value && valueSize) || valueSize>BlobMemoryLimit)return;
+    if(!key || (!value && valueSize))return;
+    if(keySize>4096 || valueSize>BlobMemoryLimit) {std::lock_guard lock(blob_mutex);++blob_oversize_stores;return;}
     try {
         std::string name(static_cast<const char*>(key),keySize);
         auto bytes=std::make_shared<DeviceBlob>(valueSize);
@@ -144,14 +190,26 @@ void store_to_cache(const void* key,size_t keySize,const void* value,size_t valu
         blob_ready.notify_one();
     } catch(...) {std::lock_guard lock(blob_mutex);++blob_dropped;}
 }
+// Requested once graphics preparation has used every recipe's blobs. Pruning
+// (and its possible VACUUM) runs at shutdown, never during play.
 void cache_prune() {
-    std::lock_guard lock(blob_mutex);blob_prune=true;ensure_blob_writer();blob_ready.notify_one();
+    std::lock_guard lock(blob_mutex);blob_prune=true;
 }
 void cache_shutdown() {
     stop_blob_writer();
-    Log.info("Device cache: memory_hits={} sqlite_hits={} misses={} stores={} persisted={} dropped={}",
-        blob_memory_hits,blob_sqlite_hits,blob_misses,blob_stores,blob_persisted,blob_dropped);
+    bool prune=false;
+    {
+        std::lock_guard lock(blob_mutex);prune=blob_prune;blob_prune=false;
+    }
+    if(prune) {
+        gcnllr::hitch::Span span(GCN_HITCH_CACHE_PRUNE);
+        prune_device_blobs();
+    }
+    Log.info("Device cache: memory_hits={} sqlite_hits={} misses={} stores={} persisted={} dropped={} oversize_loads={} oversize_stores={}",
+        blob_memory_hits,blob_sqlite_hits,blob_misses,blob_stores,blob_persisted,blob_dropped,
+        blob_oversize_loads,blob_oversize_stores);
     shutdown_device_blobs();
     std::lock_guard lock(blob_mutex);blob_memory.clear();blob_writes.clear();blob_bytes=blob_write_bytes=0;
     blob_memory_hits=blob_sqlite_hits=blob_misses=blob_stores=blob_dropped=blob_persisted=blob_serial=0;
+    blob_oversize_loads=blob_oversize_stores=0;
 }
