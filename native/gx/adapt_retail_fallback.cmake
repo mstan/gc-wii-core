@@ -36,7 +36,7 @@ if(GCNLLR_RENDER_PIPELINE STREQUAL "retail" AND GCNLLR_GPU_FRAME_PACKETS)
     "  const size_t loadedCount = load_pipeline_cache();"
     [=[  const size_t loadedCount = load_pipeline_cache();
   gx::PipelineConfig initial{};
-  initial.msaaSamples = g_graphicsConfig.msaaSamples;
+  initial.msaaSamples = webgpu::g_graphicsConfig.msaaSamples;
   initial.cullMode = GX_CULL_BACK;
   initial.depthFunc = GX_LEQUAL;
   initial.depthCompare = initial.depthUpdate = true;
