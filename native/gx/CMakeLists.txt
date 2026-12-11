@@ -148,6 +148,9 @@ add_library(gcnllr-native-gx SHARED "${CMAKE_CURRENT_LIST_DIR}/gx.cpp" "${CMAKE_
   "${CMAKE_CURRENT_LIST_DIR}/native_gui.cpp" "${CMAKE_CURRENT_LIST_DIR}/native_gui_effects.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/native_gui_program.cpp")
 target_compile_definitions(gcnllr-native-gx PRIVATE GCNLLR_SHADER_VALIDATION=$<BOOL:${GCNLLR_DEVELOPMENT}>)
+if(GCNLLR_RENDER_PIPELINE STREQUAL "retail" AND GCNLLR_GPU_FRAME_PACKETS)
+  target_include_directories(gcnllr-native-gx BEFORE PRIVATE "${CMAKE_BINARY_DIR}/gcnllr-services/adapted")
+endif()
 option(GC_WII_NATIVE_J3D "Build native J3D resource/material renderer (experimental consumer binding)" OFF)
 target_compile_definitions(gcnllr-native-gx PRIVATE GC_WII_NATIVE_J3D=$<BOOL:${GC_WII_NATIVE_J3D}>)
 if(GC_WII_NATIVE_J3D)
