@@ -22,6 +22,8 @@ gcnllr_draw_packet_replace(_persist [=[  sqlite::Transaction tx(db, Log, true);
 ]=] "")
 string(REPLACE "  tx.commit();\n" "" _persist "${_persist}")
 string(REPLACE "    return;" "    return false;" _persist "${_persist}")
+gcnllr_draw_packet_replace(_persist "  const void* storedValue = value;"
+  "  struct Reset {~Reset(){sqlite3_reset(store_stmt);sqlite3_clear_bindings(store_stmt);}} reset;\n  const void* storedValue = value;")
 gcnllr_draw_packet_replace(_persist "  cache_keys_used.push_back(keyHash);"
   "  cache_keys_used.push_back(keyHash);\n  return true;")
 string(REPLACE "void cache_prune() {" "static void prune_device_blobs() {" _tail "${_tail}")

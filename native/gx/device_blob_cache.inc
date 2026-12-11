@@ -68,16 +68,27 @@ void device_blob_writer() {
             prune=blob_prune;blob_prune=false;
         }
         if(!batch.empty()) {
-            std::lock_guard lock(cache_mutex);
-            if(cache_init()) {
-                sqlite::Transaction transaction(db,Log,true);
-                if(transaction) {
-                    for(const auto& write:batch) {
-                        if(persist_device_blob(write.key.data(),write.key.size(),write.bytes->data(),write.bytes->size(),nullptr))++blob_persisted;
+            size_t committed=0;
+            try {
+                std::lock_guard lock(cache_mutex);
+                if(cache_init()) {
+                    sqlite::Transaction transaction(db,Log,true);
+                    if(transaction) {
+                        size_t written=0;
+                        for(const auto& write:batch) {
+                            if(persist_device_blob(write.key.data(),write.key.size(),write.bytes->data(),write.bytes->size(),nullptr))++written;
+                        }
+                        transaction.commit();
+                        if(!transaction)committed=written;
                     }
-                    transaction.commit();
                 }
+            } catch(const std::exception& error) {
+                Log.warn("Device cache batch was not saved: {}",error.what());
+            } catch(...) {
+                Log.warn("Device cache batch was not saved");
             }
+            std::lock_guard lock(blob_mutex);
+            blob_persisted+=committed;blob_dropped+=batch.size()-committed;
         }
         if(prune) {
             gcnllr::hitch::Span span(GCN_HITCH_CACHE_PRUNE);
