@@ -1,23 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Cache ownership belongs to the renderer; every caller gets the same ABI
-# identity even when a bundled manifest omits a pipeline type.
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/recipe_abi.json")
-file(READ "${CMAKE_CURRENT_LIST_DIR}/recipe_abi.json" _recipe_abi)
-string(JSON _recipe_endian GET "${_recipe_abi}" endianness)
-string(JSON _recipe_types LENGTH "${_recipe_abi}" types)
-if(NOT _recipe_endian STREQUAL "little" OR NOT _recipe_types EQUAL 4)
-  message(FATAL_ERROR "Renderer recipe ABI metadata must describe the four little-endian recipe types")
-endif()
-set(_recipe_assertions "")
-foreach(_type RANGE 0 3)
-  string(JSON _id GET "${_recipe_abi}" types ${_type} type)
-  string(JSON _version GET "${_recipe_abi}" types ${_type} config_version)
-  string(JSON _size GET "${_recipe_abi}" types ${_type} config_size)
-  if(NOT _id EQUAL _type)
-    message(FATAL_ERROR "Renderer recipe ABI types must be ordered by their enum ID")
-  endif()
-  string(APPEND _recipe_assertions "static_assert(recipe_abis()[${_type}].version == ${_version} && recipe_abis()[${_type}].size == ${_size}, \"recipe_abi.json differs from compiled renderer\");\n")
-endforeach()
+# identity for this configuration even when a manifest omits a pipeline type.
+include("${CMAKE_CURRENT_LIST_DIR}/recipe_abi.cmake")
 gcnllr_draw_packet_replace(_gcnllr_pipeline
   "static std::string pipeline_cache_seed_path() {"
   "#include \"${CMAKE_CURRENT_LIST_DIR}/recipe_cache.inc\"\n${_recipe_assertions}\nstatic std::string pipeline_cache_seed_path() {\n  const auto* seed = SDL_getenv(\"GCNLLR_PIPELINE_CACHE_SEED\");\n  if (seed && *seed) return seed;")
