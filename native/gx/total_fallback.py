@@ -94,10 +94,11 @@ def uber(text, root):
     body = body.replace('normal_in)));', 'normal_in));')
     body = once(body, '    if (lit0) { o.color0 =',
                 '    if (dot(_normal,_normal)>1e-10) { _normal=normalize(_normal); }\n    if (lit0) { o.color0 =')
-    body = once(body, 'uvs[i] = vec3f(o.color0.x, o.color0.y, 1.0);',
-                'uvs[i] = vec3f(vc0.x, vc0.y, 1.0);')
-    body = once(body, 'uvs[i] = vec3f(o.color1.x, o.color1.y, 1.0);',
-                'uvs[i] = vec3f(vc1.x, vc1.y, 1.0);')
+    # Colour-source texgens read the lit channel (o.color0/1), as the
+    # specialized shader's texgen_color/cc outputs do; keep the donor's form.
+    for channel in ('0', '1'):
+        if body.count('uvs[i] = vec3f(o.color' + channel + '.x, o.color' + channel + '.y, 1.0);') != 1:
+            raise ValueError('Pinned colour-source texgen differs: COLOR' + channel)
     body = once(body, '        } else if (row == 1u) {\n            if (has_normal) { coord = vec4f(in.rawnormal, 1.0); }', '''        } else if (row == 1u) {
             coord = vec4f(normal_in, 1.0);
         } else if (row == 3u) {
