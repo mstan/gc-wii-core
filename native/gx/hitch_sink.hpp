@@ -3,6 +3,7 @@
 #include <gcnllr/hitch_ring.h>
 #include <atomic>
 #include <chrono>
+#include <stdexcept>
 namespace gcnllr::hitch {
 inline GcnHitchEmit sink{};
 inline GcnHitchCount counter{};
@@ -22,6 +23,7 @@ inline void count(uint32_t cause,uint32_t detail=0,uint64_t amount=1) noexcept {
 template<class F> auto compile(uint32_t type,uint32_t priority,uint64_t key,F&& create) {
     const auto begin=now();auto result=create();
     emit(GCN_HITCH_COMPILE,type|(priority<<8),key,begin,now());
+    if(!result)throw std::runtime_error("Driver returned an empty graphics pipeline");
     return result;
 }
 inline bool refuse(uint32_t reason) noexcept {

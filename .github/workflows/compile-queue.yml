@@ -1,0 +1,31 @@
+name: Portable compile queue
+on:
+  pull_request:
+    paths:
+      - native/gx/compile_queue.hpp
+      - native/gx/compile_priority.hpp
+      - tests/test_compile_queue.cpp
+      - .github/workflows/compile-queue.yml
+  push:
+    branches: [feat/automatic-shader-preparation]
+    paths:
+      - native/gx/compile_queue.hpp
+      - native/gx/compile_priority.hpp
+      - tests/test_compile_queue.cpp
+      - .github/workflows/compile-queue.yml
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build and run the portable queue and priority path
+        run: |
+          sudo systemd-run --scope --quiet -p MemoryMax=4G -p MemorySwapMax=0 -p CPUQuota=200% bash -euc '
+            ulimit -v 4194304
+            g++ -std=c++20 -O2 -UNDEBUG tests/test_compile_queue.cpp -o /tmp/gcnllr-compile-queue
+            /tmp/gcnllr-compile-queue
+          '
