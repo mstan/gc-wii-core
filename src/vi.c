@@ -76,6 +76,11 @@ void gcn_vi_set_field_hook(GcnVi* vi, GcnViFieldFn fn, void* user) {
     vi->field_hook_user = user;
 }
 
+void gcn_vi_set_scanout_hook(GcnVi* vi, GcnViScanoutFn fn, void* user) {
+    vi->scanout_hook = fn;
+    vi->scanout_hook_user = user;
+}
+
 #ifndef GCNLLR_VI_DEVICE_ONLY
 void gcn_vi_set_cpu(GcnVi* vi, CPUState* cpu) {
     (void)vi;   /* singleton, like s_vi above — one VI instance per process */
@@ -120,6 +125,15 @@ static u32 vi_halflines_field(const GcnVi* vi, u32 psb_off, u32 prb_off) {
 static u32 vi_halflines_per_frame(const GcnVi* vi) {
     return vi_halflines_field(vi, GCN_VI_VTO_HI, GCN_VI_VTO_LO) +
            vi_halflines_field(vi, GCN_VI_VTE_HI, GCN_VI_VTE_LO);
+}
+
+/* The beam scans no framebuffer during equalization or pre-blanking.
+ * This is the physical start of active video (3*EQU+PRB), not the
+ * field-boundary/DI interrupt at which guest retrace handlers begin running. */
+static u32 vi_active_first(const GcnVi* vi, bool even) {
+    const u32 equ = vi->reg[GCN_VI_VTR >> 1] & 0xFu;
+    const u32 prb = vi->reg[(even ? GCN_VI_VTE_LO : GCN_VI_VTO_LO) >> 1] & 0x3FFu;
+    return 3u*equ + prb + (even ? vi_halflines_field(vi, GCN_VI_VTO_HI, GCN_VI_VTO_LO) : 0u);
 }
 
 /* ---- interrupt line (VideoInterface.cpp UpdateInterrupts) ----
@@ -193,6 +207,10 @@ static void vi_advance_halfline(GcnVi* vi) {
         vi->field_hook(vi->field_hook_user, field_period_sec);
     }
 
+    if (vi->scanout_hook && ((vi->reg[GCN_VI_VTR >> 1] >> 4) & 0x3FFu) &&
+        (old_hl == vi_active_first(vi, false) || old_hl == vi_active_first(vi, true)))
+        vi->scanout_hook(vi->scanout_hook_user);
+
     /* GCN_WINDOW=1 (opt-in, host/host_window.h): hand the native window the
      * live XFB at each field boundary — the same scanout-geometry query the
      * debug server's "screenshot" command uses (gcn_vi_xfb_info), with the
@@ -265,6 +283,13 @@ static u32 vi_next_event(const GcnVi* vi) {
         next = odd-current+1u;
     if (si >= current && si < total && si-current+1u < next)
         next = si-current+1u;
+    if (vi->scanout_hook && ((vi->reg[GCN_VI_VTR >> 1] >> 4) & 0x3FFu)) {
+        for (u32 field = 0; field < 2; ++field) {
+            const u32 first = vi_active_first(vi, field != 0);
+            if (first >= current && first < total && first-current+1u < next)
+                next = first-current+1u;
+        }
+    }
 
     const u32 hlw = vi_hlw(vi);
     for (u32 i = 0; i < 4; ++i) {

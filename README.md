@@ -1,5 +1,11 @@
 # gc-wii-core
 
+VI consumers may register `gcn_vi_set_scanout_hook` to observe the framebuffer
+at the start of active video, after the guest-programmed equalization and
+pre-blanking region. Field pacing, SI polls and retrace interrupts retain their
+existing boundaries. The active-video event also participates in beam skipping;
+no host delay or additional guest time is introduced.
+
 `gc_wii/di_read_timing.h` exposes the maintained optical read-delay and read-ahead
 policy to native disc consumers. Callers own its guest clock, buffer state and
 completion scheduling; the helper performs no host I/O or waits. The reference
