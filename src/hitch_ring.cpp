@@ -14,7 +14,9 @@ std::mutex mutex;
 constexpr const char* causes[]={"specialized_pipeline_wait","general_variant_wait",
     "compile_queue","compile","frame_slot_wait","staging_wait","copy_readback",
     "materialization","segment_submit","texture_decode","texture_upload","disc_io",
-    "audio_throttle","cache_prune","held_field","audio_underrun","fallback_draw",
+    // GCN_HITCH_HELD_FIELD records a dropped frame: a completed display copy
+    // overwritten before any scanout showed it (the consumer defines it).
+    "audio_throttle","cache_prune","dropped_frame","audio_underrun","fallback_draw",
     "async_queued","fallback_refusal"};
 constexpr const char* reasons[]={"ready","line","cull_all","logic","dst_alpha",
     "polygon_offset","texgen_normalize","post_matrix_index","normal_texgen",
@@ -24,6 +26,11 @@ constexpr const char* reasons[]={"ready","line","cull_all","logic","dst_alpha",
     "staging_capacity","overlay","specialized_unsupported"};
 static_assert(std::size(causes)==GCN_HITCH_CAUSE_COUNT);
 static_assert(std::size(reasons)==GCN_FALLBACK_REASON_COUNT);
+// Only these causes carry a GcnFallbackReason in their detail. Other details
+// are cause-specific numbers and must not be labelled with a reason name.
+constexpr bool refusal_detail(uint32_t cause) {
+    return cause==GCN_HITCH_REFUSAL || cause==GCN_HITCH_PIPELINE_WAIT;
+}
 }
 extern "C" uint64_t gcn_hitch_now_ns(void) {
     return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -82,17 +89,25 @@ extern "C" int gcn_hitch_dump(FILE* file) {
         GCN_HITCH_CAPACITY,(unsigned long long)written,(unsigned long long)oldest);
     for(auto i=oldest;i<=written;++i) {
         const auto& e=events[(i-1)%events.size()];
-        std::fprintf(file,"%s{\"sequence\":%llu,\"field\":%llu,\"present\":%llu,\"time_ns\":%llu,\"duration_ns\":%llu,\"cause\":\"%s\",\"key\":\"%016llx\",\"detail\":%u}",
+        std::fprintf(file,"%s{\"sequence\":%llu,\"field\":%llu,\"present\":%llu,\"time_ns\":%llu,\"duration_ns\":%llu,\"cause\":\"%s\",\"key\":\"%016llx\",\"detail\":%u",
             i==oldest?"":",",(unsigned long long)e.sequence,(unsigned long long)e.field,
             (unsigned long long)e.present,(unsigned long long)e.time_ns,(unsigned long long)e.duration_ns,
             gcn_hitch_cause_name(e.cause),(unsigned long long)e.key,e.detail);
+        if(refusal_detail(e.cause) && e.detail)
+            std::fprintf(file,",\"reason\":\"%s\"",gcn_fallback_reason_name(e.detail));
+        std::fputc('}',file);
     }
     std::fputs("],\"counters\":[",file);bool first=true;
     for(uint32_t cause=0;cause<GCN_HITCH_CAUSE_COUNT;++cause)
         for(uint32_t detail=0;detail<GCN_HITCH_DETAIL_COUNT;++detail) {
             const auto value=gcn_hitch_counter(cause,detail);if(!value)continue;
-            std::fprintf(file,"%s{\"cause\":\"%s\",\"detail\":%u,\"reason\":\"%s\",\"count\":%llu}",first?"":",",
-                gcn_hitch_cause_name(cause),detail,gcn_fallback_reason_name(detail),(unsigned long long)value);first=false;
+            std::fprintf(file,"%s{\"cause\":\"%s\",\"detail\":%u",first?"":",",gcn_hitch_cause_name(cause),detail);
+            if(refusal_detail(cause))
+                std::fprintf(file,",\"reason\":\"%s\"",gcn_fallback_reason_name(detail));
+            else if(cause==GCN_HITCH_FALLBACK_DRAW)
+                std::fprintf(file,",\"specialized\":\"%s\"",
+                    detail==GCN_FALLBACK_SPECIALIZED_UNSUPPORTED?"unsupported":"available");
+            std::fprintf(file,",\"count\":%llu}",(unsigned long long)value);first=false;
         }
     std::fputs("]}\n",file);return !std::ferror(file);
 }
