@@ -73,8 +73,7 @@ void device_blob_writer() {
                 sqlite::Transaction transaction(db,Log,true);
                 if(transaction) {
                     for(const auto& write:batch) {
-                        persist_device_blob(write.key.data(),write.key.size(),write.bytes->data(),write.bytes->size(),nullptr);
-                        ++blob_persisted;
+                        if(persist_device_blob(write.key.data(),write.key.size(),write.bytes->data(),write.bytes->size(),nullptr))++blob_persisted;
                     }
                     transaction.commit();
                 }

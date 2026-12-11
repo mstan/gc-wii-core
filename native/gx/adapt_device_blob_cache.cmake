@@ -12,7 +12,7 @@ string(SUBSTRING "${_gcnllr_device_cache}" 0 ${_load} _prefix)
 math(EXPR _store_size "${_prune}-${_store}")
 string(SUBSTRING "${_gcnllr_device_cache}" ${_store} ${_store_size} _persist)
 string(SUBSTRING "${_gcnllr_device_cache}" ${_prune} -1 _tail)
-string(REPLACE "void store_to_cache(" "static void persist_device_blob(" _persist "${_persist}")
+string(REPLACE "void store_to_cache(" "static bool persist_device_blob(" _persist "${_persist}")
 string(REPLACE "  std::lock_guard lock(cache_mutex);\n" "" _persist "${_persist}")
 gcnllr_draw_packet_replace(_persist [=[  sqlite::Transaction tx(db, Log, true);
   if (!tx) {
@@ -21,6 +21,9 @@ gcnllr_draw_packet_replace(_persist [=[  sqlite::Transaction tx(db, Log, true);
   }
 ]=] "")
 string(REPLACE "  tx.commit();\n" "" _persist "${_persist}")
+string(REPLACE "    return;" "    return false;" _persist "${_persist}")
+gcnllr_draw_packet_replace(_persist "  cache_keys_used.push_back(keyHash);"
+  "  cache_keys_used.push_back(keyHash);\n  return true;")
 string(REPLACE "void cache_prune() {" "static void prune_device_blobs() {" _tail "${_tail}")
 string(REPLACE "void cache_shutdown() {" "static void shutdown_device_blobs() {" _tail "${_tail}")
 file(READ "${CMAKE_CURRENT_LIST_DIR}/device_blob_cache.inc" _layer)

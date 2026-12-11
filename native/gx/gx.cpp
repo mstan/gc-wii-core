@@ -1074,6 +1074,14 @@ int start(const GcnllrNativeGxConfig* input) {
         settings.windowWidth=800;settings.windowHeight=600;
         settings.windowPosX=-1;settings.windowPosY=-1;
         settings.vsync=false;settings.startFullscreen=false;settings.pauseOnFocusLost=false;
+#if GCNLLR_SHADER_VALIDATION
+        if(const char* sample_count=std::getenv("GCNLLR_VALIDATE_MSAA")) {
+            const auto samples=std::strtoul(sample_count,nullptr,10);
+            if(samples!=1 && samples!=2 && samples!=4 && samples!=8)
+                throw std::runtime_error("MSAA validation requires 1, 2, 4 or 8 samples");
+            settings.msaa=static_cast<uint32_t>(samples);
+        }
+#endif
         settings.allowJoystickBackgroundEvents=true;settings.logLevel=LOG_INFO;settings.logCallback=log_message;
         if(retained_host) {
             retained_host=false;initialized=true;
