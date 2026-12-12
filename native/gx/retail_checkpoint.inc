@@ -6,7 +6,7 @@ struct MachineRetailCheckpoint {
     decltype(machine_cp) cp;
     decltype(machine_cp_valid) cp_valid;
     decltype(machine_bp_valid) bp_valid;
-#if GCNLLR_GPU_FRAME_PACKETS
+#if GCNLLR_RETAIL_GENERAL_FALLBACK
     gxruntime::gxcore::CachedVertexAttrs fallback_cached;
 #endif
     std::array<float,6> viewport;
@@ -23,7 +23,7 @@ extern "C" void* gcnllr_aurora_retail_capture() {
     auto checkpoint=std::make_unique<MachineRetailCheckpoint>();
     checkpoint->gx=g_gxState;checkpoint->cp=machine_cp;
     checkpoint->cp_valid=machine_cp_valid;checkpoint->bp_valid=machine_bp_valid;
-#if GCNLLR_GPU_FRAME_PACKETS
+#if GCNLLR_RETAIL_GENERAL_FALLBACK
     checkpoint->fallback_cached=machine_fallback_cached;
 #endif
     std::copy(std::begin(machine_viewport),std::end(machine_viewport),checkpoint->viewport.begin());
@@ -45,7 +45,7 @@ extern "C" void gcnllr_aurora_retail_restore(const void* data) {
     gcnllr_aurora_retail_reset();
     g_gxState=std::move(gx);g_gxState.stateDirty=true;
     machine_cp=checkpoint.cp;machine_cp_valid=checkpoint.cp_valid;machine_bp_valid=checkpoint.bp_valid;
-#if GCNLLR_GPU_FRAME_PACKETS
+#if GCNLLR_RETAIL_GENERAL_FALLBACK
     machine_fallback_cached=checkpoint.fallback_cached;
 #endif
     std::copy(checkpoint.viewport.begin(),checkpoint.viewport.end(),std::begin(machine_viewport));
