@@ -256,6 +256,14 @@ std::vector<gfx::gxcore::PipelineConfig> retail_general_preparation_variants(con
   }
 }
 
+bool retail_general_variant_enabled(const gfx::gxcore::PipelineConfig& general) {
+  if constexpr (retail_general_depth_emulation) {
+    return true;
+  } else {
+    return !general.key.early_depth_test && general.depthOnly!=3u && !general.key.shader.ztex_op;
+  }
+}
+
 gfx::PipelineRef retail_pipeline_ref(const PipelineConfig& config, bool fallback, bool* specialized) {
   struct LastMaterial {
     PipelineConfig config{};

@@ -31,6 +31,10 @@ bool retail_config_valid(const PipelineConfig& config);
 // Mirrors the specialized builder's hard failures: false means only the
 // general path can draw this valid config.
 bool retail_specialized_supported(const PipelineConfig& config);
+// Whether a general-shader variant may be prepared from a learned recipe row.
+// Early-Z, its depth-only prepass and Z-texture variants are never requested
+// while retail_general_depth_emulation is false.
+bool retail_general_variant_enabled(const gfx::gxcore::PipelineConfig& general);
 // `specialized` receives whether a specialized pipeline may be requested for
 // the config (invalid configs report true: they keep the blocking path). A
 // general-only config always returns an empty ref and requests nothing, with

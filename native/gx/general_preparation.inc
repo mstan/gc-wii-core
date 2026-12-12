@@ -2,6 +2,13 @@
 // Shader/target formats are owned by the current device. The common catalog
 // contains guest raster state only and goes through the same normalization as
 // a runtime draw. find_pipeline_impl de-duplicates the normalized variants.
+// Recipe rows the loader did not prepare as stored, reported in one line per
+// load (load_pipeline_cache). Rows stay in the store.
+struct RecipeLoadSkips {
+  size_t invalid{},generalOnly{},depthVariants{};
+};
+static RecipeLoadSkips g_recipeLoadSkips;
+
 static void prepare_retail_general(const gx::PipelineConfig& input) {
   if(input.cullMode==GX_CULL_ALL || (input.depthCompare && input.depthFunc==GX_NEVER))return;
   if(!gx::retail_general_supported(input))return;

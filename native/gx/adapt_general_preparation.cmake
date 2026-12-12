@@ -66,10 +66,9 @@ if(GCNLLR_RENDER_PIPELINE STREQUAL "retail" AND GCNLLR_GPU_FRAME_PACKETS)
     "  prepare_common_general_states();")
   # Never queue a recipe the specialized builder would abort on. Rows with an
   # enum no renderer can use are dropped; general-only rows prepare only the
-  # general shader. Both are counted in one line per load.
-  gcnllr_draw_packet_replace(_gcnllr_pipeline
-    "  size_t acceptedRows = 0;\n  while ((ret = sqlite3_step(g_pipelineCacheLoadStmt)) == SQLITE_ROW) {"
-    "  size_t acceptedRows = 0;\n  [[maybe_unused]] size_t invalidRows = 0, generalOnlyRows = 0;\n  while ((ret = sqlite3_step(g_pipelineCacheLoadStmt)) == SQLITE_ROW) {")
+  # general shader. Learned general rows for variants no draw requests (the
+  # depth emulation is off) are not prepared. All are counted in one line per
+  # load; every row stays in the store.
   gcnllr_draw_packet_replace(_gcnllr_pipeline
     "    if (config.version != configVersion) {\n      continue;\n    }\n"
     [=[    if (config.version != configVersion) {
@@ -77,11 +76,11 @@ if(GCNLLR_RENDER_PIPELINE STREQUAL "retail" AND GCNLLR_GPU_FRAME_PACKETS)
     }
     if constexpr (std::is_same_v<PipelineConfig, gx::PipelineConfig>) {
       if (!gx::retail_config_valid(config)) {
-        ++invalidRows;
+        ++g_recipeLoadSkips.invalid;
         continue;
       }
       if (!gx::retail_specialized_supported(config)) {
-        ++generalOnlyRows;
+        ++g_recipeLoadSkips.generalOnly;
         prepare_retail_general(config);
         ++acceptedRows;
         continue;
@@ -89,12 +88,30 @@ if(GCNLLR_RENDER_PIPELINE STREQUAL "retail" AND GCNLLR_GPU_FRAME_PACKETS)
     }
 ]=])
   gcnllr_draw_packet_replace(_gcnllr_pipeline
-    "  if (ret != SQLITE_DONE) {\n    Log.error(\"Failed to read pipeline cache rows: {}\""
-    [=[  if constexpr (std::is_same_v<PipelineConfig, gx::PipelineConfig>) {
-    if (invalidRows || generalOnlyRows)
-      Log.warn("Pipeline recipes: skipped {} invalid rows; {} rows prepared for the general shader only",
-               invalidRows, generalOnlyRows);
+    "      if(config.key.shader.use_dst_alpha && !webgpu::g_dualSourceBlendingSupported)continue;\n      // An ubershader pipeline"
+    [=[      if(config.key.shader.use_dst_alpha && !webgpu::g_dualSourceBlendingSupported)continue;
+      if constexpr (requires { config.vertexLayout; }) {
+        if (config.vertexLayout == 1 && !gx::retail_general_variant_enabled(config)) {
+          ++g_recipeLoadSkips.depthVariants;
+          continue;
+        }
+      }
+      // An ubershader pipeline]=])
+  gcnllr_draw_packet_replace(_gcnllr_pipeline
+    "  size_t acceptedRows = 0;\n#ifdef AURORA_ENABLE_RMLUI"
+    "  size_t acceptedRows = 0;\n  g_recipeLoadSkips = {};\n#ifdef AURORA_ENABLE_RMLUI")
+  gcnllr_draw_packet_replace(_gcnllr_pipeline
+    "      ShaderType::GXCore, gxcore::GXCorePipelineConfigVersion, gxcore::create_pipeline);\n#endif\n  return acceptedRows;"
+    [=[      ShaderType::GXCore, gxcore::GXCorePipelineConfigVersion, gxcore::create_pipeline);
+#endif
+  if (const auto& skips = g_recipeLoadSkips; skips.invalid || skips.generalOnly || skips.depthVariants) {
+    if (skips.invalid || skips.generalOnly)
+      Log.warn("Pipeline recipes: skipped {} invalid rows; {} rows prepared for the general shader only; "
+               "{} general depth-emulation variant rows not prepared (emulation off)",
+               skips.invalid, skips.generalOnly, skips.depthVariants);
+    else
+      Log.info("Pipeline recipes: skipped 0 invalid rows; 0 rows prepared for the general shader only; "
+               "{} general depth-emulation variant rows not prepared (emulation off)", skips.depthVariants);
   }
-  if (ret != SQLITE_DONE) {
-    Log.error("Failed to read pipeline cache rows: {}"]=])
+  return acceptedRows;]=])
 endif()
