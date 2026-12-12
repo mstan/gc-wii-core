@@ -27,7 +27,8 @@ gcnllr_draw_packet_replace(_gcnllr_pipeline "      case PipelinePriority::Blocki
 gcnllr_draw_packet_replace(_gcnllr_pipeline "static std::optional<PendingPipeline> take_pending_pipeline(PipelineRef hash) {"
   "static std::optional<PendingPipeline> take_pending_pipeline(PipelineRef hash) {\n  auto urgent=find_pending_pipeline(g_urgentPipelineQueue,hash);\n  if(urgent!=g_urgentPipelineQueue.end()){auto result=std::move(*urgent);g_urgentPipelineQueue.erase(urgent);g_pendingPipelines.erase(hash);return result;}")
 # The device blob prune is requested once preparation has created every
-# recipe pipeline (see below) and runs at shutdown, never during play.
+# recipe pipeline (see below) and runs at shutdown, never during play; a prune
+# an unclean exit left owed runs at that request, before the game draws.
 gcnllr_draw_packet_replace(_gcnllr_pipeline [=[  if (queued && --queuedPipelines == 0 && g_gpuCachePrunePending.exchange(false, std::memory_order_acq_rel)) {
     // Prune GPU cache entries after fully loading the pipeline cache.
     gcnllr::hitch::Span prune(GCN_HITCH_CACHE_PRUNE);
@@ -96,6 +97,6 @@ gcnllr_draw_packet_replace(_gcnllr_pipeline "  g_pipelineThreadEnd = false;"
 gcnllr_draw_packet_replace(_gcnllr_pipeline "  g_pipelineQueue.clear();"
   "  g_pipelineQueue.clear();g_urgentPipelineQueue.clear();")
 gcnllr_draw_packet_replace(_gcnllr_pipeline "  if (loadedCount) {\n    const auto elapsed"
-  "  if(g_pipelineCompileFailed)throw std::runtime_error(\"Graphics preparation failed\");\n  g_pipelinePreparation=false;\n  preparationGuard.armed=false;\n  // Preparation created every recipe pipeline, so every device blob they use\n  // is marked used. Request pruning of the rest; it runs at shutdown.\n  if (!g_pipelineCacheBroken && loadedCount > 0)\n    webgpu::cache_prune();\n  if (loadedCount) {\n    const auto elapsed")
+  "  if(g_pipelineCompileFailed)throw std::runtime_error(\"Graphics preparation failed\");\n  g_pipelinePreparation=false;\n  preparationGuard.armed=false;\n  // Preparation created every recipe pipeline, so every device blob they use\n  // is marked used. Request pruning of the rest; it runs at shutdown, and here\n  // (before the game draws) when an earlier session left its prune owed.\n  if (!g_pipelineCacheBroken && loadedCount > 0)\n    webgpu::cache_prune();\n  if (loadedCount) {\n    const auto elapsed")
 gcnllr_draw_packet_replace(_gcnllr_pipeline "if (g_pendingPipelines.empty()) break;"
   "if (g_pendingPipelines.empty() || g_pipelineCompileFailed || g_pipelineThreadEnd) break;")

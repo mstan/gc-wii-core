@@ -190,10 +190,55 @@ void store_to_cache(const void* key,size_t keySize,const void* value,size_t valu
         blob_ready.notify_one();
     } catch(...) {std::lock_guard lock(blob_mutex);++blob_dropped;}
 }
-// Requested once graphics preparation has used every recipe's blobs. Pruning
-// (and its possible VACUUM) runs at shutdown, never during play.
+namespace {
+// A prune request is persisted beside the database until a prune has run, so
+// an exit that skips cache_shutdown (crash, kill) leaves the prune owed.
+std::filesystem::path prune_owed_marker() {
+    auto path=cache_path();
+    path+=".prune-owed";
+    return path;
+}
+bool prune_owed() noexcept {
+    std::error_code error;
+    return std::filesystem::exists(prune_owed_marker(),error);
+}
+void set_prune_owed(bool owed) noexcept {
+    try {
+        const auto path=prune_owed_marker();
+        std::error_code error;
+        if(!owed) {std::filesystem::remove(path,error);return;}
+        if(std::filesystem::exists(path,error))return;
+        std::filesystem::create_directories(path.parent_path(),error);
+        std::ofstream marker(path,std::ios::binary);
+        if(!marker)Log.warn("Cannot record the owed device cache prune: {}",path.string());
+    } catch(...) {}
+}
+// Holds cache_mutex (never blob_mutex) for the whole prune transaction and any VACUUM
+// (prune_device_blobs): device blob loads and the batched writer wait for it.
+void run_device_prune() {
+    gcnllr::hitch::Span span(GCN_HITCH_CACHE_PRUNE);
+    prune_device_blobs();
+}
+bool blob_prune_checked{};
+}
+
+// Called once graphics preparation has created every recipe pipeline, so every
+// device blob they use is marked used, and before the game draws. A prune owed
+// by an earlier session that never reached cache_shutdown runs here, while the
+// compile workers are idle and before play; this session's prune runs at
+// shutdown, never during play. The marker stays set until that prune runs.
 void cache_prune() {
-    std::lock_guard lock(blob_mutex);blob_prune=true;
+    bool owed=false;
+    {
+        std::lock_guard lock(blob_mutex);
+        if(!blob_prune_checked) {blob_prune_checked=true;owed=prune_owed();}
+        blob_prune=true;
+    }
+    if(owed) {
+        Log.info("Running the device cache prune an earlier session left owed");
+        run_device_prune();
+    }
+    set_prune_owed(true);
 }
 void cache_shutdown() {
     stop_blob_writer();
@@ -202,8 +247,8 @@ void cache_shutdown() {
         std::lock_guard lock(blob_mutex);prune=blob_prune;blob_prune=false;
     }
     if(prune) {
-        gcnllr::hitch::Span span(GCN_HITCH_CACHE_PRUNE);
-        prune_device_blobs();
+        run_device_prune();
+        set_prune_owed(false);
     }
     Log.info("Device cache: memory_hits={} sqlite_hits={} misses={} stores={} persisted={} dropped={} oversize_loads={} oversize_stores={}",
         blob_memory_hits,blob_sqlite_hits,blob_misses,blob_stores,blob_persisted,blob_dropped,
@@ -212,4 +257,5 @@ void cache_shutdown() {
     std::lock_guard lock(blob_mutex);blob_memory.clear();blob_writes.clear();blob_bytes=blob_write_bytes=0;
     blob_memory_hits=blob_sqlite_hits=blob_misses=blob_stores=blob_dropped=blob_persisted=blob_serial=0;
     blob_oversize_loads=blob_oversize_stores=0;
+    blob_prune_checked=false;
 }
