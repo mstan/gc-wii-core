@@ -12,6 +12,7 @@ void gcn_ring_event(u16 kind, u32 detail, u32 aux, u32 pc) {
     (void)kind; (void)detail; (void)aux; (void)pc;
 }
 int gcn_host_window_enabled(void) { return 1; }
+int gcn_host_window_quit_requested(void) { return 0; }
 int gcn_present_stats_enabled(void) { return 0; }
 void gcn_gx_xfb_read_begin(void) {
     fputs("Native presenter must be able to complete an XFB write\n", stderr);

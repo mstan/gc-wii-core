@@ -94,10 +94,11 @@ def uber(text, root):
     body = body.replace('normal_in)));', 'normal_in));')
     body = once(body, '    if (lit0) { o.color0 =',
                 '    if (dot(_normal,_normal)>1e-10) { _normal=normalize(_normal); }\n    if (lit0) { o.color0 =')
-    body = once(body, 'uvs[i] = vec3f(o.color0.x, o.color0.y, 1.0);',
-                'uvs[i] = vec3f(vc0.x, vc0.y, 1.0);')
-    body = once(body, 'uvs[i] = vec3f(o.color1.x, o.color1.y, 1.0);',
-                'uvs[i] = vec3f(vc1.x, vc1.y, 1.0);')
+    # Colour-source texgens read the lit channel (o.color0/1), as the
+    # specialized shader's texgen_color/cc outputs do; keep the donor's form.
+    for channel in ('0', '1'):
+        if body.count('uvs[i] = vec3f(o.color' + channel + '.x, o.color' + channel + '.y, 1.0);') != 1:
+            raise ValueError('Pinned colour-source texgen differs: COLOR' + channel)
     body = once(body, '        } else if (row == 1u) {\n            if (has_normal) { coord = vec4f(in.rawnormal, 1.0); }', '''        } else if (row == 1u) {
             coord = vec4f(normal_in, 1.0);
         } else if (row == 3u) {
@@ -139,6 +140,22 @@ def uber(text, root):
     body = once(body, '    return prev;\n}\n\n// emit_fog', '    total_ztex_sample = rawtextemp;\n    return prev;\n}\n\n// emit_fog')
     body = body.replace('uv.xy / max(uv.z, 1e-6)', 'uv.xy / uv.z')
     body = body.replace('in.uv0.xy / max(in.uv0.z, 1e-6)', 'in.uv0.xy / in.uv0.z')
+    # Match the specialized shader where that is a contained change: it has
+    # no numColorChans zeroing, no fog range adjustment, and blends fog as a
+    # float mix (the framebuffer then quantizes).
+    body = once(body, '    let nchans = kb(K_num_color_chans);\n'
+                '    if (nchans == 0u) { o.color0 = vec4f(0.0); }\n'
+                '    if (nchans <= 1u) { o.color1 = vec4f(0.0); }\n', '')
+    range_begin = '    if (kb(K_fog_range) != 0u) {'
+    range_end = '    var fogv = clamp(ze - psc.fogf.y, 0.0, 1.0);'
+    if body.count(range_begin) != 1 or body.count(range_end) != 1:
+        raise ValueError('Pinned fog range adjustment differs')
+    a = body.index(range_begin)
+    b = body.index(range_end, a)
+    body = body[:a] + body[b:]
+    body = once(body, '    let ifog = i32(round(fogv * 256.0));\n'
+                '    return vec4i((prev.rgb * (256 - ifog) + psc.fogcolor.rgb * ifog) >> vec3u(8u), prev.a);',
+                '    return vec4i(vec3i(round(mix(vec3f(prev.rgb), vec3f(psc.fogcolor.rgb), fogv))), prev.a);')
     extension = '\nnamespace {\nconstexpr const char* kTotalBody = R"TOTAL(' + body + ')TOTAL";\n}\n'
     extension += '''
 std::string generate_total_fallback_wgsl(bool dual_source, bool writes_depth, bool depth_only) {
@@ -177,7 +194,8 @@ std::string generate_total_fallback_wgsl(bool dual_source, bool writes_depth, bo
 
 
 def draw(text, root):
-    text = '#include "' + (root / 'total_fallback.hpp').as_posix() + '"\n#include <bit>\n#include <cmath>\n' + text
+    text = ('#include "' + (root / 'total_fallback.hpp').as_posix() + '"\n#include "' +
+            (root / 'depth_bias.hpp').as_posix() + '"\n#include <bit>\n#include <cmath>\n' + text)
     text = once(text, 'wgpu::RenderPipeline create_pipeline(const PipelineConfig& config) {',
                 '#include "' + (root / 'total_fallback_pipeline.inc').as_posix() + '''"
 wgpu::RenderPipeline create_pipeline(const PipelineConfig& config) {
@@ -189,8 +207,18 @@ wgpu::RenderPipeline create_pipeline(const PipelineConfig& config) {
                   '  const uint32_t totalStride = data.totalFallback ? gcnllr::fallback::vertex_bytes : gxc::kVertexStrideBytes;\n  const uint32_t firstIndex =')
     render = render.replace('gxc::kVertexStrideBytes', 'totalStride')
     render = render.replace(': totalStride;', ': gxc::kVertexStrideBytes;', 1)
-    render = once(render, '  if (data.depthPipeline != 0) {\n    draw(false);',
-                  '  if (data.depthPipeline != 0) {\n    draw(data.totalFallback);')
+    # The general layout declares all four groups, its depth-only variant too:
+    # bind the texture group before the prepass draws. Rebinding the colour
+    # pipeline below clears the tracked group, so the TEV path binds it again.
+    render = once(render, '  if (data.depthPipeline != 0) {\n    draw(false);', '''  if (data.depthPipeline != 0) {
+    if (data.totalFallback && data.textureBindGroup != 0) {
+      const auto& group = find_bind_group(data.textureBindGroup);
+      if (group.Get() != g_pass.group3) {
+        pass.SetBindGroup(3, group);
+        g_pass.group3 = group.Get();
+      }
+    }
+    draw(data.totalFallback);''')
     text = text[:start] + render + text[end:]
     return once(text, 'void shutdown() {', 'void shutdown() {\n  release_total_pipelines();')
 

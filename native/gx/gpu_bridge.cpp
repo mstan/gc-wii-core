@@ -734,6 +734,8 @@ void record_efb_clear(const gxruntime::gxcore::EfbCopyCommand& copy) {
 void complete_frame(bool physical) {
     if (!gfx::segment_frame()) throw std::runtime_error("Native frame completion submission failed");
     recorded_copies=false;
+    // Detail 1: the frame-completion wait after its segment was submitted.
+    gcnllr::hitch::Span wait(GCN_HITCH_SEGMENT_SUBMIT,1);
     if (physical) {
         struct Completion {bool done{},success{};};
         auto result=std::make_shared<Completion>();
@@ -971,7 +973,11 @@ std::vector<CopiedImage> take_display_copies() {
             });
         gpu::g_instance.WaitAny(future,5000000000ull);
     });
-    worker::synchronize();
+    {
+        // Readback detail 1: unbatched display-copy fence.
+        gcnllr::hitch::Span wait(GCN_HITCH_READBACK,1);
+        worker::synchronize();
+    }
     if (result->size()!=pending_displays) throw std::runtime_error("Display fence readback failed");
     pending_displays=0;
     return std::move(*result);
@@ -1141,7 +1147,11 @@ std::vector<uint8_t> read_efb(uint32_t& width,uint32_t& height) {
             });
         gpu::g_instance.WaitAny(future,5000000000ull);
     });
-    worker::synchronize();
+    {
+        // Readback detail 2: EFB colour.
+        gcnllr::hitch::Span wait(GCN_HITCH_READBACK,2);
+        worker::synchronize();
+    }
     auto rgba=std::move(result->rgba);
     if (!width || !height || rgba.size()!=size_t(width)*height*4)
         throw std::runtime_error("Actual GPU EFB readback failed");
@@ -1323,9 +1333,8 @@ static bool queue_scanout_packet(
     aurora::imgui::new_frame(aurora::window::get_window_size());
     // Aurora's bounded frame packets provide backpressure. Real CPU/PE reads,
     // screenshot observations and shutdown still wait for their required data.
-    const auto slot_begin=gcnllr::hitch::now();
+    // The slot wait is recorded once, by acquire_frame_slot's span.
     const bool ready=gfx::begin_frame(true);
-    gcnllr::hitch::emit(GCN_HITCH_FRAME_SLOT,0,0,slot_begin,gcnllr::hitch::now(),scanout_frames);
     present_trace::mark(present_trace::Lane::source,present_trace::Event::frame_slot_ready,scanout_frames);
     return ready;
 }

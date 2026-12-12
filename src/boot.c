@@ -677,7 +677,7 @@ int main(int argc, char** argv) {
     gcn_vi_init(&vi);
     gcn_vi_set_irq(&vi, vi_irq_to_pi, &pi);
     /* GCN_WINDOW=1 (opt-in): lets vi.c hand the host window (host_window.c)
-     * the live XFB bytes at each field boundary via the guest RAM pointer.
+     * the live XFB bytes at the start of active video via the guest RAM pointer.
      * No effect unless GCN_WINDOW is set — see gcn_vi_set_cpu's doc comment. */
     gcn_vi_set_cpu(&vi, &cpu);
     /* The SI poll is scheduled off the VI beam (VideoInterface.cpp:950-968);

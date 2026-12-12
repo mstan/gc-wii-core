@@ -32,9 +32,12 @@ gcnllr_draw_packet_replace(_gcnllr_pipeline
 
 # SDK canonical uber selection remains its own policy. Learned retail general
 # states are always restored, subject to the actual device's capabilities.
-gcnllr_draw_packet_replace(_gcnllr_pipeline
-  "      if (ubershader_mode() == 0 && ubershader_of(config) >= 0)"
-  "      const bool retailGeneral=[&]{if constexpr(requires{config.vertexLayout;})return config.vertexLayout==1;else return false;}();\n      if (ubershader_mode() == 0 && !retailGeneral && ubershader_of(config) >= 0)")
+# Only the retail packet renderer inserts that uber skip (adapt_window.cmake).
+if(GCNLLR_RENDER_PIPELINE STREQUAL "retail" AND GCNLLR_GPU_FRAME_PACKETS)
+  gcnllr_draw_packet_replace(_gcnllr_pipeline
+    "      if (ubershader_mode() == 0 && ubershader_of(config) >= 0)"
+    "      const bool retailGeneral=[&]{if constexpr(requires{config.vertexLayout;})return config.vertexLayout==1;else return false;}();\n      if (ubershader_mode() == 0 && !retailGeneral && ubershader_of(config) >= 0)")
+endif()
 gcnllr_draw_packet_replace(_gcnllr_pipeline
   "      // An ubershader pipeline a draw asked for in an earlier run: its shader"
   "      if(config.key.shader.use_dst_alpha && !webgpu::g_dualSourceBlendingSupported)continue;\n      // An ubershader pipeline a draw asked for in an earlier run: its shader")
@@ -61,4 +64,54 @@ if(GCNLLR_RENDER_PIPELINE STREQUAL "retail" AND GCNLLR_GPU_FRAME_PACKETS)
       PipelinePriority::Background, 0u);]=])
   gcnllr_draw_packet_replace(_gcnllr_pipeline "${_old_initial}"
     "  prepare_common_general_states();")
+  # Never queue a recipe the specialized builder would abort on. Rows with an
+  # enum no renderer can use are dropped; general-only rows prepare only the
+  # general shader. Learned general rows for variants no draw requests (the
+  # depth emulation is off) are not prepared. All are counted in one line per
+  # load; every row stays in the store.
+  gcnllr_draw_packet_replace(_gcnllr_pipeline
+    "    if (config.version != configVersion) {\n      continue;\n    }\n"
+    [=[    if (config.version != configVersion) {
+      continue;
+    }
+    if constexpr (std::is_same_v<PipelineConfig, gx::PipelineConfig>) {
+      if (!gx::retail_config_valid(config)) {
+        ++g_recipeLoadSkips.invalid;
+        continue;
+      }
+      if (!gx::retail_specialized_supported(config)) {
+        ++g_recipeLoadSkips.generalOnly;
+        prepare_retail_general(config);
+        ++acceptedRows;
+        continue;
+      }
+    }
+]=])
+  gcnllr_draw_packet_replace(_gcnllr_pipeline
+    "      if(config.key.shader.use_dst_alpha && !webgpu::g_dualSourceBlendingSupported)continue;\n      // An ubershader pipeline"
+    [=[      if(config.key.shader.use_dst_alpha && !webgpu::g_dualSourceBlendingSupported)continue;
+      if constexpr (requires { config.vertexLayout; }) {
+        if (config.vertexLayout == 1 && !gx::retail_general_variant_enabled(config)) {
+          ++g_recipeLoadSkips.depthVariants;
+          continue;
+        }
+      }
+      // An ubershader pipeline]=])
+  gcnllr_draw_packet_replace(_gcnllr_pipeline
+    "  size_t acceptedRows = 0;\n#ifdef AURORA_ENABLE_RMLUI"
+    "  size_t acceptedRows = 0;\n  g_recipeLoadSkips = {};\n#ifdef AURORA_ENABLE_RMLUI")
+  gcnllr_draw_packet_replace(_gcnllr_pipeline
+    "      ShaderType::GXCore, gxcore::GXCorePipelineConfigVersion, gxcore::create_pipeline);\n#endif\n  return acceptedRows;"
+    [=[      ShaderType::GXCore, gxcore::GXCorePipelineConfigVersion, gxcore::create_pipeline);
+#endif
+  if (const auto& skips = g_recipeLoadSkips; skips.invalid || skips.generalOnly || skips.depthVariants) {
+    if (skips.invalid || skips.generalOnly)
+      Log.warn("Pipeline recipes: skipped {} invalid rows; {} rows prepared for the general shader only; "
+               "{} general depth-emulation variant rows not prepared (emulation off)",
+               skips.invalid, skips.generalOnly, skips.depthVariants);
+    else
+      Log.info("Pipeline recipes: skipped 0 invalid rows; 0 rows prepared for the general shader only; "
+               "{} general depth-emulation variant rows not prepared (emulation off)", skips.depthVariants);
+  }
+  return acceptedRows;]=])
 endif()

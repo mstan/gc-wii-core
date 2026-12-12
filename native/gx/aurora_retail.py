@@ -293,6 +293,9 @@ extern "C" uint64_t gcnllr_aurora_retail_array(const void*,uint32_t);
 extern "C" bool gcnllr_aurora_geometry_epoch(const void*,uint32_t,uint32_t*,uint64_t*);
 #endif
 '''
+    # The general fallback (retail_fallback.inc) exists only with frame-packet
+    # draw state. Without it, batch and surface draws publish no fallback input.
+    prefix+='#define GCNLLR_RETAIL_GENERAL_FALLBACK '+('1' if packet_draw_state else '0')+'\n'
     # Reuse the original scoreboard draw and its resources for each view.
     marker='  gfx::push_draw_command(DrawData{'
     if packet_draw_state:
@@ -306,34 +309,53 @@ extern "C" bool gcnllr_aurora_geometry_epoch(const void*,uint32_t,uint32_t*,uint
     if packet_draw_state:
         prefix += '#include "gxcore_draw.hpp"\n#include <gxruntime/gxcore/gxcore.hpp>\n'
         prefix += '#include "'+(root/'total_fallback.hpp').as_posix()+'"\n'
-        prefix += '#include "'+(root/'retail_fallback_api.hpp').as_posix()+'"\n'
+        prefix += '#include "'+(root/'retail_fallback_api.hpp').as_posix()+'"\n#include <mutex>\n#include <unordered_set>\n'
         marker='static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Range vertRange,'
         where=text.index(marker)
         text=text[:where]+'#include "'+(root/'retail_fallback.inc').as_posix()+'"\n'+text[where:]
-        text=once(text, '  const auto pipeline = gfx::pipeline_ref(config);', '''  gcnllr::hitch::refusal_counted = false;
+        text=once(text, '  const auto pipeline = gfx::pipeline_ref(config);', '''  gcnllr::hitch::RefusalScope refusalScope;
   gcnllr::hitch::refusal = retail_general_reason(config);
   if(config.cullMode==GX_CULL_ALL || (config.depthCompare && config.depthFunc==GX_NEVER))return;
   if (gcnllr::hitch::refusal == GCN_FALLBACK_READY &&
       !(machine_fallback_vertices || machine_fallback_prepare))
     gcnllr::hitch::refusal = GCN_FALLBACK_NO_SCOPE;
   const bool canFallback = gcnllr::hitch::refusal == GCN_FALLBACK_READY;
-  const auto pipeline = retail_pipeline_ref(config, canFallback);
+  bool specialized = true;
+  auto pipeline = retail_pipeline_ref(config, canFallback, &specialized);
   bool checkGeneral = false;
 #if GCNLLR_SHADER_VALIDATION
   static const bool validateGeneral = std::getenv("GCNLLR_VALIDATE_GENERAL_SHADER") != nullptr;
   checkGeneral = validateGeneral;
 #endif
-  if (canFallback && (checkGeneral || !gfx::pipeline_ready(pipeline))) {
+  // A config the specialized builder cannot create stays on the general path.
+  // `specialized` short-circuits: the empty ref of a general-only config never
+  // reaches pipeline_ready.
+  bool generalDrawn = false;
+  if (canFallback && (checkGeneral || !specialized || !gfx::pipeline_ready(pipeline))) {
     if (machine_fallback_prepare) machine_fallback_prepare();
-    bool drawn=false,failed=false;
-    machine_draw_shared_overlay([&] {
-      if(machine_general_draw(config,prim,fmt,vtxCount,info,arraySizes))drawn=true;
-      else failed=true;
-    });
-    if(!failed)return;
-    if(drawn)throw std::runtime_error("General overlay draw failed after a submitted view");
-    // Material forms unsupported by the general path retain their exact first draw.
-    (void)retail_pipeline_ref(config, false);
+    // Plan once and reserve staging for every overlay tile/segment first: the
+    // general path draws all of them or none, never a partial draw.
+    if (machine_general_prepare(config,prim,fmt,vtxCount,info,arraySizes,machine_overlay_draws())) {
+      machine_draw_shared_overlay([] { machine_general_submit(); });
+      gcnllr::hitch::count(GCN_HITCH_FALLBACK_DRAW,
+          specialized ? GCN_FALLBACK_READY : GCN_FALLBACK_SPECIALIZED_UNSUPPORTED);
+      generalDrawn = true;
+    } else if (specialized) {
+      // Material forms unsupported by the general path retain their exact
+      // first draw.
+      pipeline = retail_pipeline_ref(config, false);
+    }
+  }
+  switch (gcnllr::retail::draw_route(generalDrawn, specialized)) {
+  case gcnllr::retail::DrawRoute::General:
+    return;
+  case gcnllr::retail::DrawRoute::Skip:
+    // The only draw this renderer skips on purpose; see machine_skip_general_only.
+    machine_update_fallback_cached(config,vtxCount);
+    machine_skip_general_only(config);
+    return;
+  case gcnllr::retail::DrawRoute::Specialized:
+    break;
   }
   machine_update_fallback_cached(config,vtxCount);''')
         # Give direct non-batched lines/points and the host indexed extension

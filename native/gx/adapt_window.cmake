@@ -288,6 +288,10 @@ if(GCNLLR_RENDER_PIPELINE STREQUAL "retail" AND GCNLLR_GPU_FRAME_PACKETS)
   include("${CMAKE_CURRENT_LIST_DIR}/retail_draw_packet.cmake")
 endif()
 file(READ "${GXRUNTIME_DIR}/graphics/aurora/lib/gx/gx.cpp" _gcnllr_gx)
+# One polygon-offset rounding rule for the specialized and general builders.
+string(PREPEND _gcnllr_gx "#include \"${CMAKE_CURRENT_LIST_DIR}/depth_bias.hpp\"\n")
+gcnllr_draw_packet_replace(_gcnllr_gx ".depthBias = round_away_from_zero<int32_t>(depthBias),"
+  ".depthBias = gcnllr::round_away_from_zero<int32_t>(depthBias),")
 if(_gcnllr_draw_packet_header)
   gcnllr_draw_packet_replace(_gcnllr_gx "#include \"pipeline.hpp\""
     "#include \"${_gcnllr_draw_packet_header}\"")
@@ -359,6 +363,37 @@ string(REPLACE "${_gcnllr_hash}"
   "if constexpr (std::is_same_v<PipelineConfig, gx::PipelineConfig>) {\n    if (priority == PipelinePriority::Normal) priority = PipelinePriority::Blocking;\n  }\n#ifdef AURORA_ENABLE_GXCORE\n  if constexpr (std::is_same_v<PipelineConfig, gxcore::PipelineConfig>) {\n    if (priority == PipelinePriority::Normal && (config.depthOnly == 2u || ubershader_mode() == 0))\n      priority = PipelinePriority::Blocking;\n  }\n#endif\n  ${_gcnllr_hash}"
   _gcnllr_pipeline "${_gcnllr_pipeline}")
 string(PREPEND _gcnllr_pipeline "#include <cstring>\n#include <type_traits>\n")
+# Every renderer mode records its blocking pipeline waits. A GXCore wait is a
+# general-shader wait only for a general variant (ubershader or total retail
+# fallback); a GXCore material, like a retail material, is specialized.
+set(_gcnllr_pipeline_cv "    g_pipelineReadyCv.wait(lock, [=] { return g_pipelines.contains(hash) || g_pipelineThreadEnd; });")
+string(FIND "${_gcnllr_pipeline}" "${_gcnllr_pipeline_cv}" _gcnllr_pipeline_cv_at)
+if(_gcnllr_pipeline_cv_at EQUAL -1)
+  message(FATAL_ERROR "Pinned blocking pipeline wait differs")
+endif()
+string(REPLACE "${_gcnllr_pipeline_cv}" [=[    const auto waitBegin = gcnllr::hitch::now();
+    g_pipelineReadyCv.wait(lock, [=] { return g_pipelines.contains(hash) || g_pipelineThreadEnd; });
+    const auto waitEnd = gcnllr::hitch::now();
+    bool generalWait = false;
+#ifdef AURORA_ENABLE_GXCORE
+    if constexpr (std::is_same_v<PipelineConfig, gxcore::PipelineConfig>) {
+      const bool totalFallback = [&] {
+        if constexpr (requires { config.vertexLayout; })
+          return config.vertexLayout == 1u;
+        else
+          return false;
+      }();
+      generalWait = config.depthOnly == 2u || totalFallback;
+    }
+#endif
+    const auto reason = generalWait ? 0u : gcnllr::hitch::refusal;
+    gcnllr::hitch::emit(generalWait ? GCN_HITCH_GENERAL_WAIT : GCN_HITCH_PIPELINE_WAIT,
+        reason, hash, waitBegin, waitEnd, current_frame());
+    if (!generalWait && reason && !gcnllr::hitch::refusal_counted) {
+      gcnllr::hitch::count(GCN_HITCH_REFUSAL,reason);
+      gcnllr::hitch::refusal_counted=true;
+    }
+]=] _gcnllr_pipeline "${_gcnllr_pipeline}")
 if(GCNLLR_GPU_FRAME_PACKETS)
   string(REPLACE "${_gcnllr_hash}" [=[// The machine owns creation and ordered draw recording.
   // Reuse only an exact key that the blocking path has already made ready.
@@ -378,23 +413,6 @@ if(GCNLLR_GPU_FRAME_PACKETS)
     return ready.ref;
   const PipelineRef hash = xxh3_hash(config, static_cast<HashType>(type));]=]
     _gcnllr_pipeline "${_gcnllr_pipeline}")
-  set(_gcnllr_pipeline_cv "    g_pipelineReadyCv.wait(lock, [=] { return g_pipelines.contains(hash) || g_pipelineThreadEnd; });")
-  string(FIND "${_gcnllr_pipeline}" "${_gcnllr_pipeline_cv}" _gcnllr_pipeline_cv_at)
-  if(_gcnllr_pipeline_cv_at EQUAL -1)
-    message(FATAL_ERROR "Pinned blocking pipeline wait differs")
-  endif()
-  string(REPLACE "${_gcnllr_pipeline_cv}" [=[    const auto waitBegin = gcnllr::hitch::now();
-    g_pipelineReadyCv.wait(lock, [=] { return g_pipelines.contains(hash) || g_pipelineThreadEnd; });
-    const auto waitEnd = gcnllr::hitch::now();
-    const bool generalWait = type == ShaderType::GXCore;
-    const auto reason = generalWait ? 0u : gcnllr::hitch::refusal;
-    gcnllr::hitch::emit(generalWait ? GCN_HITCH_GENERAL_WAIT : GCN_HITCH_PIPELINE_WAIT,
-        reason, hash, waitBegin, waitEnd, current_frame());
-    if (!generalWait && reason && !gcnllr::hitch::refusal_counted) {
-      gcnllr::hitch::count(GCN_HITCH_REFUSAL,reason);
-      gcnllr::hitch::refusal_counted=true;
-    }
-]=] _gcnllr_pipeline "${_gcnllr_pipeline}")
   set(_gcnllr_pipeline_wait [=[    auto pipelineIt = g_pipelines.find(hash);
     if (pipelineIt != g_pipelines.end() && persist && firstFrameUsed < pipelineIt->second.firstFrameUsed) {]=])
   string(FIND "${_gcnllr_pipeline}" "${_gcnllr_pipeline_wait}" _gcnllr_pipeline_wait_at)

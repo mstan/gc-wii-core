@@ -131,18 +131,29 @@ def check_pipeline_cache(stream,label):
     """Admit only Aurora's schema-1 tables and their fixed-size rows."""
     stream.seek(0);data=stream.read(PIPELINE_CACHE_LIMIT+1)
     if len(data)>PIPELINE_CACHE_LIMIT:raise ValueError('Pipeline cache is too large: '+label)
-    db=sqlite3.connect(':memory:')
-    try:
-        db.deserialize(data)
+    def facts(db):
         objects={(kind,name) for kind,name in db.execute("SELECT type,name FROM sqlite_master")}
         columns=tuple((row[1],row[2].upper()) for row in db.execute('PRAGMA table_info(pipeline_cache)'))
         schema=[row[0] for row in db.execute('SELECT value FROM aurora_schema')]
         sizes=db.execute('SELECT COUNT(*) FROM pipeline_cache WHERE typeof(config)!=\'blob\' OR '
                          'length(config)!=config_size').fetchone()[0]
+        return objects,columns,schema,sizes
+    try:
+        if hasattr(sqlite3.Connection,'deserialize'):
+            db=sqlite3.connect(':memory:')
+            try:
+                db.deserialize(data);objects,columns,schema,sizes=facts(db)
+            finally:db.close()
+        else:
+            # Python 3.10 lacks Connection.deserialize: inspect a private,
+            # immutable copy of the same bytes instead.
+            with tempfile.TemporaryDirectory(prefix='pipeline-cache-') as directory:
+                copy=Path(directory)/'member.db';copy.write_bytes(data)
+                db=sqlite3.connect(copy.resolve().as_uri()+'?mode=ro&immutable=1',uri=True)
+                try:objects,columns,schema,sizes=facts(db)
+                finally:db.close()
     except (sqlite3.Error,ValueError) as error:
         raise ValueError('Invalid pipeline cache: '+label) from error
-    finally:
-        db.close()
     if objects!=PIPELINE_CACHE_OBJECTS or columns!=PIPELINE_CACHE_COLUMNS or schema!=[1] or sizes:
         raise ValueError('Pipeline cache holds other data: '+label)
 

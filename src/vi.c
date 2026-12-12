@@ -29,8 +29,12 @@ static GcnVi* s_vi = NULL;
  * simply never fires; every other VI behavior is unaffected. */
 #ifndef GCNLLR_VI_DEVICE_ONLY
 static CPUState* s_vi_cpu = NULL;
-/* The host retains the last completed scanout across repeated VI fields. */
+/* The host retains the last completed scanout across repeated VI fields. A
+ * flip to another framebuffer is a new image even without a new copy. */
 static u64 s_presented_xfb_generation = 0;
+static u32 s_presented_xfb[4];  /* address, width, height, stride */
+/* Host input/status observation keeps its retrace-boundary position. */
+static u64 s_polled_xfb_generation = 0;
 
 static u64 xfb_presentation_generation(void) {
 #ifdef GCNLLR_NATIVE_GX
@@ -136,6 +140,26 @@ static u32 vi_active_first(const GcnVi* vi, bool even) {
     return 3u*equ + prb + (even ? vi_halflines_field(vi, GCN_VI_VTO_HI, GCN_VI_VTO_LO) : 0u);
 }
 
+#ifndef GCNLLR_VI_DEVICE_ONLY
+/* GCN_WINDOW=1 presenter wired through gcn_vi_set_cpu. */
+static int vi_host_presenter(void) {
+    return gcn_host_window_enabled() && s_vi_cpu && s_vi_cpu->ram;
+}
+#endif
+
+/* Whether anything observes the start of active video. Every presenter (the
+ * scanout hook and the host window) samples the XFB there, never at the
+ * field boundary, so a copy completed during blanking is the one shown. */
+static int vi_observes_scanout(const GcnVi* vi) {
+    if (!((vi->reg[GCN_VI_VTR >> 1] >> 4) & 0x3FFu))
+        return 0;
+#ifndef GCNLLR_VI_DEVICE_ONLY
+    if (vi_host_presenter())
+        return 1;
+#endif
+    return vi->scanout_hook != NULL;
+}
+
 /* ---- interrupt line (VideoInterface.cpp UpdateInterrupts) ----
  * Level = OR over the four DI comparators of (IR_INT && IR_MASK). Pushed into
  * the PI cause word on EVERY evaluation (not just edges): PI INTSR is W1C, so
@@ -207,14 +231,17 @@ static void vi_advance_halfline(GcnVi* vi) {
         vi->field_hook(vi->field_hook_user, field_period_sec);
     }
 
-    if (vi->scanout_hook && ((vi->reg[GCN_VI_VTR >> 1] >> 4) & 0x3FFu) &&
-        (old_hl == vi_active_first(vi, false) || old_hl == vi_active_first(vi, true)))
+    const int active_start = vi_observes_scanout(vi) &&
+        (old_hl == vi_active_first(vi, false) || old_hl == vi_active_first(vi, true));
+    if (active_start && vi->scanout_hook)
         vi->scanout_hook(vi->scanout_hook_user);
 
     /* GCN_WINDOW=1 (opt-in, host/host_window.h): hand the native window the
-     * live XFB at each field boundary — the same scanout-geometry query the
-     * debug server's "screenshot" command uses (gcn_vi_xfb_info), with the
+     * live XFB at the start of active video — the same scanout-geometry query
+     * the debug server's "screenshot" command uses (gcn_vi_xfb_info), with the
      * identical MEM1-bounds check debug_server.c's screenshot case applies.
+     * Retrace handlers run during blanking; sampling at the field boundary
+     * would show an older XFB for a whole extra field.
      * gcn_host_window_present copies the bytes out SYNCHRONOUSLY on this
      * (the main emulation) thread before returning, because the guest may
      * start overwriting the XFB the moment this call returns. Zero cost and
@@ -222,25 +249,36 @@ static void vi_advance_halfline(GcnVi* vi) {
      * is a cached getenv check; gcn_vi_xfb_info's own outputs are unaffected
      * either way). */
 #ifndef GCNLLR_VI_DEVICE_ONLY
-    if (is_at_field_boundary && gcn_host_window_enabled() && s_vi_cpu && s_vi_cpu->ram) {
-        u32 fb_addr, fb_w, fb_h, fb_stride;
-        if (gcn_vi_xfb_info(&fb_addr, &fb_w, &fb_h, &fb_stride) &&
-            (u64)fb_addr + (u64)fb_stride * fb_h <= s_vi_cpu->ram_size) {
-            /* The LLE GX worker can rewrite the XFB during the host mailbox
-             * copy. Native GX completes pending RAM writes on this thread
-             * from inside present(), before sampling the framebuffer. Its
-             * write callback needs to be free to acquire the XFB lock. */
+    u32 fb_addr = 0, fb_w = 0, fb_h = 0, fb_stride = 0;
+    const int host_xfb = (is_at_field_boundary || active_start) && vi_host_presenter() &&
+        gcn_vi_xfb_info(&fb_addr, &fb_w, &fb_h, &fb_stride) &&
+        (u64)fb_addr + (u64)fb_stride * fb_h <= s_vi_cpu->ram_size;
+    /* Input and window status keep the retrace boundary at which the presenter
+     * used to observe them: once for each new XFB generation, as before. Only
+     * the framebuffer sample moves to active video. */
+    if (host_xfb && is_at_field_boundary &&
+        xfb_presentation_generation() != s_polled_xfb_generation) {
+        s_polled_xfb_generation = xfb_presentation_generation();
+        (void)gcn_host_window_quit_requested();
+    }
+    if (host_xfb && active_start) {
+        /* The LLE GX worker can rewrite the XFB during the host mailbox
+         * copy. Native GX completes pending RAM writes on this thread
+         * from inside present(), before sampling the framebuffer. Its
+         * write callback needs to be free to acquire the XFB lock. */
 #ifndef GCNLLR_NATIVE_GX
-            gcn_gx_xfb_read_begin();
+        gcn_gx_xfb_read_begin();
 #endif
-            if (xfb_presentation_generation() != s_presented_xfb_generation) {
-                gcn_host_window_present(s_vi_cpu->ram + fb_addr, fb_w, fb_h, fb_stride);
-                s_presented_xfb_generation = xfb_presentation_generation();
-            }
-#ifndef GCNLLR_NATIVE_GX
-            gcn_gx_xfb_read_end();
-#endif
+        const u32 scanned[4] = {fb_addr, fb_w, fb_h, fb_stride};
+        if (xfb_presentation_generation() != s_presented_xfb_generation ||
+            memcmp(scanned, s_presented_xfb, sizeof scanned) != 0) {
+            gcn_host_window_present(s_vi_cpu->ram + fb_addr, fb_w, fb_h, fb_stride);
+            s_presented_xfb_generation = xfb_presentation_generation();
+            memcpy(s_presented_xfb, scanned, sizeof scanned);
         }
+#ifndef GCNLLR_NATIVE_GX
+        gcn_gx_xfb_read_end();
+#endif
     }
 #endif
 
@@ -283,7 +321,7 @@ static u32 vi_next_event(const GcnVi* vi) {
         next = odd-current+1u;
     if (si >= current && si < total && si-current+1u < next)
         next = si-current+1u;
-    if (vi->scanout_hook && ((vi->reg[GCN_VI_VTR >> 1] >> 4) & 0x3FFu)) {
+    if (vi_observes_scanout(vi)) {
         for (u32 field = 0; field < 2; ++field) {
             const u32 first = vi_active_first(vi, field != 0);
             if (first >= current && first < total && first-current+1u < next)
@@ -461,6 +499,8 @@ bool gcn_vi_restore(GcnVi* vi,const GcnViState* state) {
     s_vi_field_count=state->fields;
 #ifndef GCNLLR_VI_DEVICE_ONLY
     s_presented_xfb_generation=0;
+    memset(s_presented_xfb,0,sizeof s_presented_xfb);
+    s_polled_xfb_generation=0;
     s_vi_field_first_qpc_set=0;
 #endif
     return true;

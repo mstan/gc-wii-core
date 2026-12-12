@@ -4,7 +4,10 @@ VI consumers may register `gcn_vi_set_scanout_hook` to observe the framebuffer
 at the start of active video, after the guest-programmed equalization and
 pre-blanking region. Field pacing, SI polls and retrace interrupts retain their
 existing boundaries. The active-video event also participates in beam skipping;
-no host delay or additional guest time is introduced.
+no host delay or additional guest time is introduced. The `GCN_WINDOW` host
+presenter samples the XFB at the same active-video point (a new copy or a
+flip to another framebuffer presents); its input/status poll keeps the field
+boundary.
 
 `gc_wii/di_read_timing.h` exposes the maintained optical read-delay and read-ahead
 policy to native disc consumers. Callers own its guest clock, buffer state and
