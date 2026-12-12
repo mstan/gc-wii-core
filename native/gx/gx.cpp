@@ -640,10 +640,13 @@ std::shared_ptr<aurora::gfx::TextureRef> owned_texture(uint32_t address,uint32_t
 #if GCNLLR_GPU_OWNED_TEXTURES
     const bool padded_rgb565=format==4u && t.format==format && (t.width&1u) &&
         width==t.width+1u && height==t.height;
+    // The producer holds unquantized RGBA. RGB5A3 needs a decoded view,
+    // never a direct binding, even when its dimensions already match.
+    const bool rgb5a3=dense && format==5u && t.format==format;
     const bool tiled_view=(format==0u || format==3u) && format!=t.format;
     // Views address the original dense tile payload, including its edge
     // padding. Stride gaps and interior bases remain explicit observers.
-    if(t.texture && (padded_rgb565 || tiled_view || logical_scalar) &&
+    if(t.texture && (padded_rgb565 || tiled_view || logical_scalar || rgb5a3) &&
        c.stride==c.row_bytes && uint64_t(c.row_bytes)*c.rows==size) {
         const auto cached=std::find_if(retained.views.begin(),retained.views.end(),[&](const auto& view) {
             return view.format==format && view.width==width && view.height==height;
