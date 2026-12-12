@@ -293,6 +293,9 @@ extern "C" uint64_t gcnllr_aurora_retail_array(const void*,uint32_t);
 extern "C" bool gcnllr_aurora_geometry_epoch(const void*,uint32_t,uint32_t*,uint64_t*);
 #endif
 '''
+    # The general fallback (retail_fallback.inc) exists only with frame-packet
+    # draw state. Without it, batch and surface draws publish no fallback input.
+    prefix+='#define GCNLLR_RETAIL_GENERAL_FALLBACK '+('1' if packet_draw_state else '0')+'\n'
     # Reuse the original scoreboard draw and its resources for each view.
     marker='  gfx::push_draw_command(DrawData{'
     if packet_draw_state:
