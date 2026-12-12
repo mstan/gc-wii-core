@@ -3,6 +3,7 @@
 #include "../native/gx/retail_draw_policy.hpp"
 #include <cassert>
 #include <cstdio>
+#include <initializer_list>
 using namespace gcnllr::retail;
 
 // A material the specialized builder aborts on is never requested from it,
