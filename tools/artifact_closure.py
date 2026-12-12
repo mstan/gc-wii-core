@@ -198,9 +198,38 @@ def system_dll(name: str) -> bool:
     return name.startswith(("api-ms-win-", "ext-ms-win-")) or name.removesuffix(".dll") in WINDOWS_SYSTEM
 
 
-def windows_closure(seeds: list[Path], dest: Path, directories: list[Path], arch: str) -> dict:
+# The compiler's own runtime libraries (GCC/MinGW-w64). Other DLLs that happen
+# to sit in a compiler's directory (an MSYS2 SDL, zlib, ...) are not toolchain
+# runtime and keep the normal declared-directory order.
+TOOLCHAIN_RUNTIME = re.compile(
+    r"^lib(?:winpthread|stdc\+\+|gcc_s_[a-z0-9]+|gomp|atomic|ssp|quadmath)-\d+\.dll$", re.IGNORECASE)
+
+
+def toolchain_copy(name: str, dest: Path, toolchain: list[Path]) -> Path | None:
+    """A runtime library the building compiler ships (its own directory) is
+    authoritative: a different copy already in dest, left by an earlier
+    closure that resolved it from another installation on PATH, is replaced."""
+    if not TOOLCHAIN_RUNTIME.fullmatch(name):
+        return None
+    try:
+        source = lookup(name, toolchain)
+    except ReleaseError:
+        return None
+    target = dest / source.name
+    for existing in (dest.iterdir() if dest.is_dir() else ()):
+        if existing.is_file() and existing.name.lower() == name.lower() and existing.name != source.name:
+            existing.unlink()
+    if target.exists() and sha(target) != sha(source):
+        print(f"Replacing {target.name} with the building toolchain's copy from {source.parent}", file=sys.stderr)
+        target.unlink()
+    return copy_file(source, target)
+
+
+def windows_closure(seeds: list[Path], dest: Path, directories: list[Path], arch: str,
+                    toolchain: list[Path] = ()) -> dict:
     modules: dict[str, PE] = {}
     pending = list(seeds)
+    toolchain = list(toolchain)
     while pending:
         path = pending.pop(0)
         name = path.name.lower()
@@ -213,8 +242,10 @@ def windows_closure(seeds: list[Path], dest: Path, directories: list[Path], arch
         for dll in sorted(dependencies):
             if system_dll(dll) or dll in modules:
                 continue
-            source = lookup(dll, [dest, *directories])
-            target = copy_file(source, dest / source.name)
+            target = toolchain_copy(dll, dest, toolchain) if toolchain else None
+            if target is None:
+                source = lookup(dll, [dest, *directories])
+                target = copy_file(source, dest / source.name)
             pending.append(target)
     checked = 0
     def exported(dll, symbol, seen):
