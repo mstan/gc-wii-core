@@ -329,21 +329,18 @@ extern "C" bool gcnllr_aurora_geometry_epoch(const void*,uint32_t,uint32_t*,uint
   checkGeneral = validateGeneral;
 #endif
   // A config the specialized builder cannot create stays on the general path.
-  // Otherwise readiness decides, unless a Gameplay Diagnostics session owns
-  // the choice (render_path.hpp): a recording observes it unchanged, a replay
-  // repeats the recorded one. Called for every draw of a specialized-capable
-  // material that may use the general path, in stream order. `specialized`
-  // short-circuits: the empty ref of a general-only config never reaches
-  // pipeline_ready or the policy.
+  // Otherwise readiness decides, unless a session owns the choice
+  // (render_path.hpp): it sees every draw that reaches this point, in stream
+  // order, whatever this host can draw, and then the path actually drawn.
+  // `specialized` short-circuits: the empty ref of a general-only config never
+  // reaches pipeline_ready.
+  const auto renderPath = gcnllr::render_path::slot.acquire();
+  const bool ready = specialized && (canFallback || renderPath) && gfx::pipeline_ready(pipeline);
+  gcnllr::render_path::Draw pathDraw(renderPath, static_cast<uint64_t>(pipeline), specialized, ready,
+                                     gcnllr::hitch::refusal);
+  const bool useSpecialized = pathDraw.use_specialized();
   bool generalDrawn = false;
-  bool useSpecialized = true;
-  const auto& renderPath = gcnllr::render_path::hook;
-  if (canFallback) {
-    useSpecialized = specialized && gfx::pipeline_ready(pipeline);
-    if (specialized && renderPath.policy)
-      useSpecialized = renderPath.policy(renderPath.user, static_cast<uint64_t>(pipeline), useSpecialized) != 0;
-  }
-  if (canFallback && (checkGeneral || !useSpecialized)) {
+  if (canFallback && (checkGeneral || !specialized || !useSpecialized)) {
     if (machine_fallback_prepare) machine_fallback_prepare();
     // Plan once and reserve staging for every overlay tile/segment first: the
     // general path draws all of them or none, never a partial draw.
@@ -352,16 +349,19 @@ extern "C" bool gcnllr_aurora_geometry_epoch(const void*,uint32_t,uint32_t*,uint
       gcnllr::hitch::count(GCN_HITCH_FALLBACK_DRAW,
           specialized ? GCN_FALLBACK_READY : GCN_FALLBACK_SPECIALIZED_UNSUPPORTED);
       generalDrawn = true;
-    } else if (specialized) {
+    } else {
+      // The session sees why the requested general path did not draw.
+      pathDraw.general_refused(gcnllr::hitch::refusal);
       // Material forms unsupported by the general path retain their exact
       // first draw.
-      pipeline = retail_pipeline_ref(config, false);
+      if (specialized) pipeline = retail_pipeline_ref(config, false);
     }
-  } else if (canFallback && specialized && renderPath.policy && !gfx::pipeline_ready(pipeline)) {
-    // A replay switches to the specialized pipeline where the recording did,
-    // before this run compiled it: wait for it (a stall, never another path).
+  } else if (canFallback && specialized && renderPath && !ready) {
+    // A session selected the specialized pipeline before this run compiled
+    // it: wait for it (a stall, never another path).
     pipeline = retail_pipeline_ref(config, false);
   }
+  pathDraw.finish(generalDrawn);
   switch (gcnllr::retail::draw_route(generalDrawn, specialized)) {
   case gcnllr::retail::DrawRoute::General:
     return;

@@ -27,6 +27,8 @@ static uint32_t internal_scale=1;
 #include "present_trace.hpp"
 #include "hitch_sink.hpp"
 #include "render_path.hpp"
+#include "gfx/pipeline_cache.hpp"
+#include <gcnllr/native_render_path.h>
 #include <unordered_map>
 #include "fifo_worker.hpp"
 #include "ordered_effects.hpp"
@@ -895,6 +897,51 @@ void copy(const gxruntime::gxcore::EfbCopyCommand& command,void*) {
     if (command.format==0xFu) { display_readback(command); return; }
     texture_copy(command,(sink->bp[0x4D]&0x3FFu)<<5);
 }
+/* Host render identity, settled when the renderer starts (both the new and
+ * the retained-host path) and read by any thread through this lock. */
+std::mutex render_identity_mutex;
+std::string render_adapter;
+GcnllrNativeGxRenderProfile render_profile{};
+int render_path_mode() {
+#if GCNLLR_RETAIL_PIPELINE
+    return GCNLLR_GPU_FRAME_PACKETS ? 1 : 2;
+#else
+    return 0;
+#endif
+}
+void settle_render_identity() {
+    namespace webgpu=aurora::webgpu;
+    const auto text=[](const wgpu::StringView& view) {
+        if(!view.data)return std::string();
+        return std::string(view.data,view.length==WGPU_STRLEN ? std::strlen(view.data):view.length);
+    };
+    const auto& info=webgpu::g_adapterInfo;
+    std::string line=text(info.vendor)+" | "+text(info.device)+" | "+text(info.description)+" | backend="+
+        std::to_string(static_cast<unsigned>(info.backendType))+" id="+std::to_string(info.vendorID)+":"+
+        std::to_string(info.deviceID);
+    for(char& c:line)if(c=='\n' || c=='\r')c=' ';
+    GcnllrNativeGxRenderProfile profile{};
+    profile.abi=GCNLLR_GX_RENDER_PROFILE_ABI;profile.size=sizeof profile;
+    profile.capabilities=(webgpu::g_dualSourceBlendingSupported ? GCNLLR_GX_CAP_DUAL_SOURCE_BLENDING:0u)|
+        (webgpu::g_bcTexturesSupported ? GCNLLR_GX_CAP_BC_TEXTURES:0u)|
+        (webgpu::g_astcTexturesSupported ? GCNLLR_GX_CAP_ASTC_TEXTURES:0u)|
+        (webgpu::g_textureComponentSwizzleSupported ? GCNLLR_GX_CAP_TEXTURE_SWIZZLE:0u)|
+        (webgpu::g_hasCoreFeatures ? GCNLLR_GX_CAP_CORE_FEATURES:0u)|
+        (webgpu::g_deviceLock ? GCNLLR_GX_CAP_DEVICE_LOCK:0u);
+    profile.msaa_samples=std::max(1u,webgpu::g_graphicsConfig.msaaSamples);
+    profile.texture_anisotropy=webgpu::g_graphicsConfig.textureAnisotropy;
+    profile.depth_format=static_cast<uint32_t>(webgpu::g_graphicsConfig.depthFormat);
+    profile.ubershader=uint32_t(aurora::gfx::ubershader_mode());
+    profile.backend=static_cast<uint32_t>(info.backendType);
+    profile.vendor_id=info.vendorID;profile.device_id=info.deviceID;
+    profile.render_path=uint32_t(render_path_mode());
+    std::lock_guard lock(render_identity_mutex);
+    render_adapter=std::move(line);render_profile=profile;
+}
+void forget_render_identity() {
+    std::lock_guard lock(render_identity_mutex);
+    render_adapter.clear();render_profile={};
+}
 void stop() {
     const bool retain_host=retain_next_host;
     retain_next_host=false;
@@ -982,7 +1029,7 @@ void stop() {
         gcnllr::gpu_bridge::release();
         retained_host=retain_host && !failed.load();
         if(!retained_host)aurora_shutdown();
-        initialized=false;
+        initialized=false;forget_render_identity();
     } else if(retained_host && !retain_host) {
         aurora_shutdown();retained_host=false;
     }
@@ -1108,6 +1155,7 @@ int start(const GcnllrNativeGxConfig* input) {
         else place_playtest_window(info.window);
         }
         gcnllr::gpu_bridge::initialize();
+        settle_render_identity();
         GXInit(nullptr,0);
         GXSetCopyClear(GXColor{0,0,0,255},0xFFFFFFu);
         GXRenderModeObj mode{};mode.viTVmode=VI_TVMODE_NTSC_PROG;
@@ -1758,39 +1806,38 @@ extern "C" GCNLLR_EXPORT int gcnllr_native_gx_output_size(uint32_t* width,uint32
 }
 /* Information only: the GPU and driver that produced GPU-owned guest bytes
  * (EFB readbacks, display copies). Session recordings note it; a replay on a
- * different adapter warns instead of refusing. One line, no newline. */
+ * different adapter warns instead of refusing. One line, no newline. Reads the
+ * identity settled at start, so any thread may call it. */
 extern "C" GCNLLR_EXPORT int gcnllr_native_gx_adapter_identity(char* out,uint32_t size) {
     if(!out || !size)return 0;
     out[0]='\0';
-    if(!initialized)return 0;
-    const auto text=[](const wgpu::StringView& view) {
-        if(!view.data)return std::string();
-        return std::string(view.data,view.length==WGPU_STRLEN ? std::strlen(view.data):view.length);
-    };
-    const auto& info=aurora::webgpu::g_adapterInfo;
-    std::string line=text(info.vendor)+" | "+text(info.device)+" | "+text(info.description)+" | backend="+
-        std::to_string(static_cast<unsigned>(info.backendType))+" id="+std::to_string(info.vendorID)+":"+
-        std::to_string(info.deviceID);
-    for(char& c:line)if(c=='\n' || c=='\r')c=' ';
-    std::snprintf(out,size,"%s",line.c_str());
+    std::lock_guard lock(render_identity_mutex);
+    if(render_adapter.empty())return 0;
+    std::snprintf(out,size,"%s",render_adapter.c_str());
     return 1;
 }
-/* Gameplay Diagnostics renderer path (render_path.hpp). Installs or clears
- * (NULL) the session policy; call it with no guest commands in flight.
- * Returns how this renderer chooses pipelines: 1 the retail general fallback
- * may draw while a specialized pipeline compiles, so the policy decides it;
- * 2 every pipeline is created blocking, so no choice depends on host timing;
- * 0 another renderer mode whose readiness choices this hook does not own. */
-extern "C" GCNLLR_EXPORT int gcnllr_native_gx_render_path(int (*policy)(void*,uint64_t,int),void* user) {
-    gcnllr::render_path::hook={policy,policy?user:nullptr};
-#if GCNLLR_RETAIL_PIPELINE
-    return GCNLLR_GPU_FRAME_PACKETS ? 1 : 2;
-#else
-    return 0;
-#endif
+/* Host render profile (native_render_path.h): capabilities and settings that
+ * decide which path can draw a material or what a GPU copy produces. */
+extern "C" GCNLLR_EXPORT int gcnllr_native_gx_render_profile(GcnllrNativeGxRenderProfile* out) {
+    if(!out)return 0;
+    std::lock_guard lock(render_identity_mutex);
+    *out=render_profile;
+    if(!render_profile.abi)return 0;
+    out->internal_scale=internal_scale;
+    return 1;
+}
+/* Session renderer path (native_render_path.h, render_path.hpp). Completes
+ * the FIFO commands submitted so far, so the change lands at this guest
+ * command-stream position, then publishes; on return no call to the previous
+ * hook is running or will run. */
+extern "C" GCNLLR_EXPORT int gcnllr_native_gx_set_render_path(const GcnllrRenderPathHook* hook) {
+    if(gcnllr::render_path::Slot::reentrant() || (hook && !gcnllr::render_path::Slot::valid(*hook)))return -1;
+    if(initialized && !failed.load())(void)drain();
+    if(!gcnllr::render_path::slot.publish(hook))return -1;
+    return render_path_mode();
 }
 /* Every pipeline compiled now: the session's usable start set. Returns the
- * total; writes min(total, capacity) hashes. */
+ * total; writes min(total, capacity) identities. */
 extern "C" GCNLLR_EXPORT uint32_t gcnllr_native_gx_ready_pipelines(uint64_t* out,uint32_t capacity) {
     const auto refs=gcnllr::render_path::ready_pipelines();
     for(uint32_t i=0;out && i<capacity && i<refs.size();i++)out[i]=refs[i];

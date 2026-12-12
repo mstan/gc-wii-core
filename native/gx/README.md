@@ -13,6 +13,16 @@ and reverse-address callbacks, keeping physical identities in copy/epoch
 callbacks. Consumers own memory maps, coherence, completion, scanout selection,
 audio and persistent paths. The old single-MEM1 setup is retained for GameCube.
 
+`include/gcnllr/native_render_path.h` lets a record/replay session own the
+retail draw's choice between its specialized pipeline and the general
+fallback. The hook sees every retail draw that reaches pipeline selection, in
+stream order and independent of host capabilities, then the path that actually
+drew. Installing or clearing it completes queued FIFO work first and returns
+only when the previous hook can no longer be called. The host render profile
+(capabilities, sample count, raster scale) belongs in a session's
+compatibility identity: it decides which paths can draw and what GPU copies
+produce. `tests/test_render_path.cpp` covers publication and draw reporting.
+
 ABI12 appends focused, image-relative mouse state to the status result. Pointer
 coordinates are normalized to 0..65535 inside the aspect-fitted image, accounting
 for logical window units and physical pixel dimensions. Positions outside the
