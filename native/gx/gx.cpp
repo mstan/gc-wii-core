@@ -26,6 +26,7 @@ static uint32_t internal_scale=1;
 #endif
 #include "present_trace.hpp"
 #include "hitch_sink.hpp"
+#include "render_path.hpp"
 #include <unordered_map>
 #include "fifo_worker.hpp"
 #include "ordered_effects.hpp"
@@ -1773,6 +1774,27 @@ extern "C" GCNLLR_EXPORT int gcnllr_native_gx_adapter_identity(char* out,uint32_
     for(char& c:line)if(c=='\n' || c=='\r')c=' ';
     std::snprintf(out,size,"%s",line.c_str());
     return 1;
+}
+/* Gameplay Diagnostics renderer path (render_path.hpp). Installs or clears
+ * (NULL) the session policy; call it with no guest commands in flight.
+ * Returns how this renderer chooses pipelines: 1 the retail general fallback
+ * may draw while a specialized pipeline compiles, so the policy decides it;
+ * 2 every pipeline is created blocking, so no choice depends on host timing;
+ * 0 another renderer mode whose readiness choices this hook does not own. */
+extern "C" GCNLLR_EXPORT int gcnllr_native_gx_render_path(int (*policy)(void*,uint64_t,int),void* user) {
+    gcnllr::render_path::hook={policy,policy?user:nullptr};
+#if GCNLLR_RETAIL_PIPELINE
+    return GCNLLR_GPU_FRAME_PACKETS ? 1 : 2;
+#else
+    return 0;
+#endif
+}
+/* Every pipeline compiled now: the session's usable start set. Returns the
+ * total; writes min(total, capacity) hashes. */
+extern "C" GCNLLR_EXPORT uint32_t gcnllr_native_gx_ready_pipelines(uint64_t* out,uint32_t capacity) {
+    const auto refs=gcnllr::render_path::ready_pipelines();
+    for(uint32_t i=0;out && i<capacity && i<refs.size();i++)out[i]=refs[i];
+    return uint32_t(refs.size());
 }
 extern "C" GCNLLR_EXPORT int gcnllr_native_gx_resize_window(uint32_t width,uint32_t height) {
     auto* window=initialized ? aurora::window::get_sdl_window():nullptr;
