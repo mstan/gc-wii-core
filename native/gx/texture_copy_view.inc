@@ -52,13 +52,25 @@ fn copy_byte(address:u32,subpixel:vec2<u32>) -> u32 {
 }
 
 @compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) id:vec3<u32>) {
-    if (view.destination.w==1u) {
+    if (view.destination.w==1u || view.destination.w==5u) {
         if (any(id.xy>=view.destination.xy)) { return; }
         // Match encode_native_copy's representative source pixel before
-        // normal GX filtering on the logical-sized I8 image.
+        // normal GX filtering on the logical-sized image.
         let center=((2u*id.xy+vec2<u32>(1u))*textureDimensions(input_texture))/(2u*view.source.xy);
-        let intensity=textureLoad(input_texture,vec2<i32>(center),0).r;
-        textureStore(output_texture,vec2<i32>(id.xy),vec4<f32>(intensity));
+        let sample=textureLoad(input_texture,vec2<i32>(center),0);
+        if (view.destination.w==1u) {
+            textureStore(output_texture,vec2<i32>(id.xy),vec4<f32>(sample.r));
+            return;
+        }
+        // Fuse RGB5A3 packing and decoding. Expand by bit replication,
+        // including the low two alpha bits, exactly like the byte decoder.
+        let color=vec4<u32>(sample*255.0+0.5);
+        let rgb5=color.rgb>>vec3<u32>(3u);
+        let opaque=vec4<u32>((rgb5<<vec3<u32>(3u))|(rgb5>>vec3<u32>(2u)),255u);
+        let a=color.a>>5u;
+        let translucent=vec4<u32>((color.rgb>>vec3<u32>(4u))*17u,(a<<5u)|(a<<2u)|(a>>1u));
+        let decoded=select(translucent,opaque,color.a>=224u);
+        textureStore(output_texture,vec2<i32>(id.xy),vec4<f32>(decoded)/255.0);
         return;
     }
     if (view.destination.w==4u) {
@@ -112,10 +124,14 @@ gfx::TextureHandle reinterpret_texture(const gfx::gxcore::OwnedTexture& copy,
     const auto& source=copy.texture;
     const bool padded_rgb565=format==4u && copy.format==format && (copy.width&1u) &&
         width==copy.width+1u && height==copy.height;
-    const bool logical_i8=format==1u && width==copy.width && height==copy.height;
-    const bool native_size=padded_rgb565 || logical_i8;
+    const bool logical_sample=(format==1u || (format==5u && copy.format==5u)) &&
+        width==copy.width && height==copy.height;
+    const bool native_size=padded_rgb565 || logical_sample;
     if(!source || !copy.width || !copy.height || (!native_size && format!=0u && format!=3u))return {};
-    if(!logical_i8 && (source->size.width%copy.width || source->size.height%copy.height))return {};
+    // Sampling an sRGB view would linearize the packed color bytes.
+    if(format==5u && source->format!=wgpu::TextureFormat::RGBA8Unorm &&
+       source->format!=wgpu::TextureFormat::BGRA8Unorm)return {};
+    if(!logical_sample && (source->size.width%copy.width || source->size.height%copy.height))return {};
     const auto src_tile=native_copy_layout(copy.format),dst_tile=native_copy_layout(format);
     if(!src_tile.bytes)return {};
     const auto tiles=[](uint32_t n,uint32_t tile){return (n+tile-1u)/tile;};
@@ -126,7 +142,7 @@ gfx::TextureHandle reinterpret_texture(const gfx::gxcore::OwnedTexture& copy,
         src_tile.width,src_tile.height,src_tile.bytes,0,
         scale_x,scale_y,0,0};
     wgpu::Limits limits{};
-    if((!logical_i8 && (!scale_x || !scale_y)) || !gpu::g_device.GetLimits(&limits) ||
+    if((!logical_sample && (!scale_x || !scale_y)) || !gpu::g_device.GetLimits(&limits) ||
        width>limits.maxTextureDimension2D/view_scale_x || height>limits.maxTextureDimension2D/view_scale_y)return {};
     const wgpu::Extent3D size{width*view_scale_x,height*view_scale_y,1};
     constexpr auto storage_format=wgpu::TextureFormat::RGBA8Unorm;
