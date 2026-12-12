@@ -436,3 +436,41 @@ static void machine_general_submit() {
   static bool reported = false;
   if (!reported) { Log.info("General shader fallback active"); reported = true; }
 }
+
+// The only draw the retail renderer skips on purpose. The material is valid GX
+// that the specialized builder aborts on (retail_recipe_support: GeneralOnly),
+// and the general path refused or failed it, so nothing can draw it. The
+// alternative to losing this one draw is a process abort; stalling for, or
+// substituting, another pipeline is not acceptable either. Both reasons are
+// counted per draw; the first sighting of each material (bounded) logs one
+// error line and records two hitch events keyed by the material.
+static void machine_skip_general_only(const PipelineConfig& config) {
+  const u32 general=gcnllr::hitch::refusal;
+  // Dynamic refusals (machine_general_prepare) were counted by refuse();
+  // static ones (retail_general_reason, no scope) were not.
+  if(general!=GCN_FALLBACK_READY && !gcnllr::hitch::refusal_counted)
+    gcnllr::hitch::count(GCN_HITCH_REFUSAL,general);
+  gcnllr::hitch::count(GCN_HITCH_REFUSAL,GCN_FALLBACK_SPECIALIZED_UNSUPPORTED);
+  gcnllr::hitch::refusal_counted=true;
+  uint64_t key=1469598103934665603ull;  // FNV-1a over the material bytes
+  const auto* bytes=reinterpret_cast<const u8*>(&config);
+  for(size_t i=0;i<sizeof(config);++i)key=(key^bytes[i])*1099511628211ull;
+  constexpr size_t reported_limit=256;
+  static std::mutex mutex;
+  static std::unordered_set<uint64_t> reported;
+  static bool saturated=false;
+  std::lock_guard lock(mutex);
+  if(reported.size()>=reported_limit) {
+    if(!saturated) {
+      saturated=true;
+      Log.error("Skipped draws of {} materials nothing can draw; further materials are counted only",reported_limit);
+    }
+    return;
+  }
+  if(!reported.insert(key).second)return;
+  const auto now=gcnllr::hitch::now();
+  gcnllr::hitch::emit(GCN_HITCH_REFUSAL,GCN_FALLBACK_SPECIALIZED_UNSUPPORTED,key,now,now);
+  gcnllr::hitch::emit(GCN_HITCH_REFUSAL,general,key,now,now);
+  Log.error("Skipping draws of material {:016x}: the specialized builder cannot create it and the general path "
+            "refused it (fallback reason {}); see fallback_refusal counters",key,general);
+}

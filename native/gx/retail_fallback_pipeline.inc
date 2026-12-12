@@ -22,7 +22,7 @@ bool retail_general_supported(const PipelineConfig& config) {
 }
 
 namespace {
-enum class RecipeSupport { Invalid, GeneralOnly, Specialized };
+using gcnllr::retail::RecipeSupport;
 
 bool recipe_tev_op(const TevOp& op) {
   const u32 code = op.op;
@@ -268,30 +268,27 @@ gfx::PipelineRef retail_pipeline_ref(const PipelineConfig& config, bool fallback
   if(last.valid && last.generation==generation &&
       std::memcmp(&last.config,&config,sizeof(config))==0) {
     if(specialized)*specialized=last.supported;
+    // A general-only material never requests a specialized pipeline, queued or
+    // blocking: its builder would abort. Never ask pipeline_ready about the
+    // empty ref either: with an empty queue it reports every ref ready.
+    if(!last.supported)return {};
     if(last.ready)return last.pipeline;
-    if(!last.supported) {
-      // A general-only material never queues a specialized compile, which
-      // would abort; only the blocking path (fallback refused) requests it.
-      // Never ask pipeline_ready about the empty ref: with an empty queue it
-      // reports every ref ready.
-      if(fallback)return {};
-    } else {
-      last.ready=gfx::pipeline_ready(last.pipeline);
-      if(last.ready || fallback)return last.pipeline;
-    }
+    last.ready=gfx::pipeline_ready(last.pipeline);
+    if(last.ready || fallback)return last.pipeline;
   }
-  // Invalid configs keep today's path: no other path can draw them either.
-  const bool supported=retail_recipe_support(config)!=RecipeSupport::GeneralOnly;
+  const auto request=gcnllr::retail::ref_request(retail_recipe_support(config),fallback);
+  const bool supported=request!=gcnllr::retail::RefRequest::None;
   if(specialized)*specialized=supported;
-  if(!supported && fallback) {
+  if(!supported) {
     last={config,{},generation,true,false,false};
     return {};
   }
   bool queued = false;
+  const bool queue=request==gcnllr::retail::RefRequest::Queue;
   const auto result=gfx::find_pipeline_impl(gfx::ShaderType::GX, config,
       [config] { return create_pipeline(config); },
-      fallback ? gfx::PipelinePriority::Normal : gfx::PipelinePriority::Blocking,
-      std::nullopt, fallback ? &queued : nullptr);
+      queue ? gfx::PipelinePriority::Normal : gfx::PipelinePriority::Blocking,
+      std::nullopt, queue ? &queued : nullptr);
   if(queued)gcnllr::hitch::count(GCN_HITCH_ASYNC_QUEUED);
   last={config,result,generation,true,gfx::pipeline_ready(result),supported};
   return result;

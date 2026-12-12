@@ -309,7 +309,7 @@ extern "C" bool gcnllr_aurora_geometry_epoch(const void*,uint32_t,uint32_t*,uint
     if packet_draw_state:
         prefix += '#include "gxcore_draw.hpp"\n#include <gxruntime/gxcore/gxcore.hpp>\n'
         prefix += '#include "'+(root/'total_fallback.hpp').as_posix()+'"\n'
-        prefix += '#include "'+(root/'retail_fallback_api.hpp').as_posix()+'"\n'
+        prefix += '#include "'+(root/'retail_fallback_api.hpp').as_posix()+'"\n#include <mutex>\n#include <unordered_set>\n'
         marker='static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Range vertRange,'
         where=text.index(marker)
         text=text[:where]+'#include "'+(root/'retail_fallback.inc').as_posix()+'"\n'+text[where:]
@@ -328,6 +328,9 @@ extern "C" bool gcnllr_aurora_geometry_epoch(const void*,uint32_t,uint32_t*,uint
   checkGeneral = validateGeneral;
 #endif
   // A config the specialized builder cannot create stays on the general path.
+  // `specialized` short-circuits: the empty ref of a general-only config never
+  // reaches pipeline_ready.
+  bool generalDrawn = false;
   if (canFallback && (checkGeneral || !specialized || !gfx::pipeline_ready(pipeline))) {
     if (machine_fallback_prepare) machine_fallback_prepare();
     // Plan once and reserve staging for every overlay tile/segment first: the
@@ -336,11 +339,23 @@ extern "C" bool gcnllr_aurora_geometry_epoch(const void*,uint32_t,uint32_t*,uint
       machine_draw_shared_overlay([] { machine_general_submit(); });
       gcnllr::hitch::count(GCN_HITCH_FALLBACK_DRAW,
           specialized ? GCN_FALLBACK_READY : GCN_FALLBACK_SPECIALIZED_UNSUPPORTED);
-      return;
+      generalDrawn = true;
+    } else if (specialized) {
+      // Material forms unsupported by the general path retain their exact
+      // first draw.
+      pipeline = retail_pipeline_ref(config, false);
     }
-    // Material forms unsupported by the general path retain their exact first
-    // draw. A general-only material had no specialized request: make it now.
-    pipeline = retail_pipeline_ref(config, false);
+  }
+  switch (gcnllr::retail::draw_route(generalDrawn, specialized)) {
+  case gcnllr::retail::DrawRoute::General:
+    return;
+  case gcnllr::retail::DrawRoute::Skip:
+    // The only draw this renderer skips on purpose; see machine_skip_general_only.
+    machine_update_fallback_cached(config,vtxCount);
+    machine_skip_general_only(config);
+    return;
+  case gcnllr::retail::DrawRoute::Specialized:
+    break;
   }
   machine_update_fallback_cached(config,vtxCount);''')
         # Give direct non-batched lines/points and the host indexed extension

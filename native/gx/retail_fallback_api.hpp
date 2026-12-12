@@ -3,6 +3,7 @@
 #include "gfx/common.hpp"
 #include "gfx/pipeline_cache.hpp"
 #include "hitch_sink.hpp"
+#include "retail_draw_policy.hpp"
 #include <vector>
 #ifndef GCNLLR_GXCORE_DRAW_HEADER
 #error The retail fallback requires its configured GXCore draw header
@@ -32,8 +33,9 @@ bool retail_config_valid(const PipelineConfig& config);
 bool retail_specialized_supported(const PipelineConfig& config);
 // `specialized` receives whether a specialized pipeline may be requested for
 // the config (invalid configs report true: they keep the blocking path). A
-// general-only config with `fallback` set returns an empty ref and queues
-// nothing; the caller must draw it on the general path.
+// general-only config always returns an empty ref and requests nothing, with
+// or without `fallback`: the caller draws it on the general path or skips it
+// (gcnllr::retail::draw_route). Never pass that empty ref to pipeline_ready.
 gfx::PipelineRef retail_pipeline_ref(const PipelineConfig& config, bool fallback,
                                      bool* specialized = nullptr);
 }
